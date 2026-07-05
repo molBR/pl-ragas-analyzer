@@ -11,6 +11,8 @@
 > corpus is in Portuguese and post-dates every model's training cutoff, so
 > correct answers are attributable to retrieval — not to the model's memory.
 
+[![Coding Giant Codes](docs/coding-giant-codes.png)](https://codinggiant.codes/)
+
 Um sistema RAG (Retrieval-Augmented Generation) mínimo construído sobre
 **projetos de lei (PLs) recentes da Câmara dos Deputados**, avaliado de ponta a
 ponta com [Ragas](https://docs.ragas.io) usando **Claude como juiz
