@@ -1,0 +1,158 @@
+# ragas-project — avaliando um pipeline RAG com Ragas
+
+> **Abstract (English).** A minimal RAG (Retrieval-Augmented Generation) system
+> built over recent bills (PLs) from the Brazilian Chamber of Deputies and
+> evaluated end-to-end with [Ragas](https://docs.ragas.io), using Claude as the
+> LLM-as-judge. The RAG itself is deliberately tiny (numpy cosine retrieval, no
+> vector database) — the subject of study is the **evaluation**: measuring
+> faithfulness, answer relevancy, retrieval precision/recall and noise
+> robustness, then running ablation experiments (no-retrieval, k-sweep, noise
+> injection, hybrid retrieval) to watch the metrics catch real failures. The
+> corpus is in Portuguese and post-dates every model's training cutoff, so
+> correct answers are attributable to retrieval — not to the model's memory.
+
+Um sistema RAG (Retrieval-Augmented Generation) mínimo construído sobre
+**projetos de lei (PLs) recentes da Câmara dos Deputados**, avaliado de ponta a
+ponta com [Ragas](https://docs.ragas.io) usando **Claude como juiz
+(LLM-as-judge)**.
+
+O objetivo não é o RAG em si (ele é propositalmente pequeno — busca por
+cosseno com numpy, sem banco vetorial). O objetivo é a **avaliação**: medir
+fidelidade, relevância, precisão/recall da recuperação e robustez a ruído, e
+rodar experimentos de ablação para ver as métricas capturando falhas reais.
+
+Estudo completo (conceitos, desenho dos experimentos, resultados): vault do
+Obsidian → `coding-giant-codes/publicacoes/jun/ragas.md`.
+
+## Por que esse corpus
+
+PLs apresentados em junho–julho de 2026 são **mais recentes que os dados de
+treino de qualquer modelo** — se a resposta está certa, foi a recuperação que
+trabalhou, não a memória do modelo. Os fatos são verificáveis (número do PL,
+autor, situação), e o experimento exercita avaliação de RAG em **português**.
+API gratuita, sem chave: `https://dadosabertos.camara.leg.br/api/v2`.
+
+## Arquitetura
+
+```
+fetch_corpus.py   API da Câmara → data/corpus.json (100 PLs, 1 doc curto cada)
+rag.py            embeddings (Ollama bge-m3) → top-k por cosseno → Claude responde em PT
+run_eval.py       roda 6 métricas do Ragas sobre 16 perguntas escritas à mão
+experiments/      DiscreteMetric customizada ("a resposta cita o número do PL?")
+results/          um CSV por execução
+```
+
+## Como funciona — exemplo
+
+Uma pergunta aberta ("existe algum PL que pode ser considerado polêmico por
+algum grupo?"): as quatro linhas `[score] PL` são os projetos recuperados por
+similaridade de cosseno; em seguida o Claude responde com base neles — e
+observa explicitamente que "polêmico" é leitura dele, já que o contexto nunca
+rotula nenhum PL assim:
+
+![exemplo do rag.py ask: scores de recuperação seguidos de resposta fundamentada em português](docs/example-ask.png)
+
+- **Gerador / juiz**: `claude-opus-4-8` (API da Anthropic)
+- **Embeddings**: `bge-m3` via Ollama local (a Anthropic não tem API de embeddings)
+- **Ragas**: 0.4.3, API nova (`ragas.metrics.collections`)
+
+## Pré-requisitos
+
+1. **Python 3.11** (o ragas ainda não suporta 3.14)
+2. **Ollama** rodando localmente com o modelo de embeddings:
+   ```sh
+   ollama serve            # se ainda não estiver rodando
+   ollama pull bge-m3      # ~1.2GB; nomic-embed-text funciona como fallback
+   ```
+3. **Chave da API da Anthropic** — copie `.env.example` para `.env` e preencha
+   `ANTHROPIC_API_KEY` (o arquivo está no .gitignore).
+
+## Instalação
+
+```sh
+python3.11 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+## Como rodar
+
+```sh
+# 1. baixar o corpus (100 PLs recentes, ~2 min, com rate limiting educado)
+.venv/bin/python fetch_corpus.py
+
+# 2. construir o índice de embeddings
+.venv/bin/python rag.py build
+
+# 3. testar interativamente
+.venv/bin/python rag.py ask "Há algum PL recente sobre celulares em presídios?"
+
+# 4. rodar a avaliação (16 perguntas × 6 métricas, juiz Claude — custa ~US$1-2 por execução)
+.venv/bin/python run_eval.py --out baseline
+```
+
+Cada execução grava `results/<nome>.csv` e imprime a média de cada métrica.
+
+### Usando um LLM local (Ollama) — sem custo de API
+
+Tanto o **gerador** quanto o **juiz** podem rodar 100% locais via variáveis de
+ambiente (default continua sendo a Anthropic):
+
+```sh
+# gerador local (qualquer modelo que você tenha no ollama: mistral, deepseek-r1, ...)
+LLM_PROVIDER=ollama LLM_MODEL=mistral .venv/bin/python rag.py ask "sua pergunta"
+
+# avaliação com gerador local + juiz Claude (bom p/ comparar geradores)
+LLM_PROVIDER=ollama LLM_MODEL=mistral .venv/bin/python run_eval.py --out local_gen
+
+# 100% local: juiz também no ollama (experimental — modelos pequenos são
+# juízes menos confiáveis; usa o endpoint OpenAI-compatível do ollama)
+LLM_PROVIDER=ollama LLM_MODEL=mistral \
+JUDGE_PROVIDER=ollama JUDGE_MODEL=mistral \
+.venv/bin/python run_eval.py --out full_local
+```
+
+Isso também habilita o experimento de **comparação de juízes**: rode o mesmo
+conjunto com `JUDGE_PROVIDER=anthropic` e `JUDGE_PROVIDER=ollama` e compare os
+scores — quanto o juiz local concorda com o Claude?
+
+### Experimentos
+
+```sh
+.venv/bin/python run_eval.py --no-retrieval --out no_retrieval  # ablação: sem contexto nenhum
+.venv/bin/python run_eval.py --k 1  --out k1                    # varredura da largura de recuperação
+.venv/bin/python run_eval.py --k 10 --out k10
+.venv/bin/python run_eval.py --noise 2 --out noise2             # injeta 2 docs irrelevantes
+.venv/bin/python run_eval.py --hybrid --out hybrid              # match exato de nº de PL + vetorial
+.venv/bin/python experiments/custom_metric.py                   # requer results/baseline.csv antes
+```
+
+O `--hybrid` existe porque a busca vetorial pura falha em consultas por número
+de projeto ("O que propõe o PL 3452/2026?") — um número não tem conteúdo
+semântico para o modelo de embeddings. A flag adiciona uma busca exata por
+menções a `PL NNNN/AAAA` antes de cair na similaridade de cosseno.
+
+## Métricas medidas
+
+| Métrica | Que falha ela captura |
+|---|---|
+| Faithfulness | afirmações da resposta sem suporte no contexto recuperado (alucinação) |
+| Answer relevancy | resposta que não endereça a pergunta |
+| Context precision | recuperador retornando lixo |
+| Context recall | recuperador deixando de buscar o que a referência precisa |
+| Factual correctness | divergência afirmação a afirmação contra a resposta de referência |
+| Noise sensitivity | afirmações erradas induzidas por contexto (ir)relevante |
+| `cita_pl` (customizada) | regra de domínio: respostas devem citar o número do PL que as sustenta |
+
+## Pegadinhas encontradas (ragas 0.4.3 + Claude Opus 4.8)
+
+- O `llm_factory()` agora **exige** uma instância de `client=`
+  (`anthropic.AsyncAnthropic()` para os caminhos assíncronos das métricas).
+- O Ragas manda por padrão `temperature=0.01, top_p=0.1` em `model_args` — o
+  Opus 4.7+ **rejeita os dois com erro 400**. Remova-os após a construção:
+  ```python
+  llm = llm_factory("claude-opus-4-8", provider="anthropic", client=..., max_tokens=4096)
+  for k in ("temperature", "top_p"):
+      llm.model_args.pop(k, None)
+  ```
+- O `langchain-community` precisa ser `<0.4`, senão `import ragas` quebra
+  (`ModuleNotFoundError: langchain_community.chat_models.vertexai`).
