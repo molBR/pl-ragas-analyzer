@@ -21,8 +21,8 @@ cosseno com numpy, sem banco vetorial). O objetivo é a **avaliação**: medir
 fidelidade, relevância, precisão/recall da recuperação e robustez a ruído, e
 rodar experimentos de ablação para ver as métricas capturando falhas reais.
 
-Estudo completo (conceitos, desenho dos experimentos, resultados): vault do
-Obsidian → `coding-giant-codes/publicacoes/jun/ragas.md`.
+Estudo completo (conceitos, desenho dos experimentos, resultados e
+conclusões): **[STUDY.md](STUDY.md)**.
 
 ## Por que esse corpus
 
