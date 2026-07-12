@@ -779,36 +779,34 @@
       f16 = false;
       gpuInfo.error = String(e && e.message);
     }
-    // every id below was checked against WebLLM's prebuiltAppConfig — an id that
-    // isn't in the catalog fails with "Cannot find model record", wasting a rung
-    // of the ladder. Note SmolLM2-135M only ships unquantized (q0f16/q0f32).
-    // The q0 builds are kept as a last resort on purpose: the q4 kernels are what
-    // trip the mapAsync bug on some Adreno drivers, so a different path may load.
-    MODEL_CHAIN = f16
-      ? isMobile
-        ? [
-            ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B"],
-            ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M"],
-            ["SmolLM2-360M-Instruct-q0f16-MLC", "SmolLM2 360M (sem quantização)"],
-            ["SmolLM2-135M-Instruct-q0f16-MLC", "SmolLM2 135M (sem quantização)"],
-          ]
-        : [
-            ["Qwen2.5-1.5B-Instruct-q4f16_1-MLC", "Qwen2.5 1.5B"],
-            ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B"],
-            ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M"],
-            ["SmolLM2-135M-Instruct-q0f16-MLC", "SmolLM2 135M (sem quantização)"],
-          ]
-      : isMobile
-        ? [
-            ["Qwen2.5-0.5B-Instruct-q4f32_1-MLC", "Qwen2.5 0.5B f32"],
-            ["SmolLM2-360M-Instruct-q4f32_1-MLC", "SmolLM2 360M f32"],
-            ["SmolLM2-135M-Instruct-q0f32-MLC", "SmolLM2 135M f32 (sem quantização)"],
-          ]
-        : [
-            ["Qwen2.5-1.5B-Instruct-q4f32_1-MLC", "Qwen2.5 1.5B f32"],
-            ["Qwen2.5-0.5B-Instruct-q4f32_1-MLC", "Qwen2.5 0.5B f32"],
-            ["SmolLM2-360M-Instruct-q4f32_1-MLC", "SmolLM2 360M f32"],
-          ];
+    // ids checked against WebLLM's prebuiltAppConfig (a bogus id fails with
+    // "Cannot find model record" and wastes a rung of the ladder).
+    //
+    // The f16 flag is NOT a licence to use f16 weights: Adreno drivers advertise
+    // shader-f16 and then break on it — an S25 reporting f16 with 2GB buffers
+    // still killed every f16 build in the same buffer upload (mapAsync), while
+    // Llama-3.2-1B q4f32 ran fine. So phones are served f32 first regardless of
+    // what the adapter claims, and f16 only as a later attempt.
+    const F32_MOBILE = [
+      ["Llama-3.2-1B-Instruct-q4f32_1-MLC", "Llama 3.2 1B f32"],
+      ["Qwen2.5-0.5B-Instruct-q4f32_1-MLC", "Qwen2.5 0.5B f32"],
+      ["SmolLM2-360M-Instruct-q4f32_1-MLC", "SmolLM2 360M f32"],
+      ["SmolLM2-135M-Instruct-q0f32-MLC", "SmolLM2 135M f32"],
+    ];
+    const F32_DESKTOP = [
+      ["Qwen2.5-1.5B-Instruct-q4f32_1-MLC", "Qwen2.5 1.5B f32"],
+      ["Llama-3.2-1B-Instruct-q4f32_1-MLC", "Llama 3.2 1B f32"],
+      ["Qwen2.5-0.5B-Instruct-q4f32_1-MLC", "Qwen2.5 0.5B f32"],
+    ];
+    const F16_DESKTOP = [
+      ["Qwen2.5-1.5B-Instruct-q4f16_1-MLC", "Qwen2.5 1.5B"],
+      ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B"],
+    ];
+    MODEL_CHAIN = isMobile
+      ? F32_MOBILE
+      : f16
+        ? [...F16_DESKTOP, ...F32_DESKTOP]
+        : F32_DESKTOP;
     return f16;
   }
   let browserModelUsed = null;
