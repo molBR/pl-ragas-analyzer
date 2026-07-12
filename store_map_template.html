@@ -735,7 +735,14 @@
   }
 
   // ---- in-browser generation (WebLLM via WebGPU, visitor's own hardware) ----
-  const BROWSER_MODEL = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
+  // phones have a much smaller storage quota and tighter GPU buffer limits, so
+  // the 1.5B model fails there at cache.add() — serve them a ~350MB model instead
+  const isMobile =
+    (navigator.userAgentData && navigator.userAgentData.mobile) ||
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const BROWSER_MODEL = isMobile
+    ? "Qwen2.5-0.5B-Instruct-q4f16_1-MLC"
+    : "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
   const SYSTEM_PT =
     "Você é um assistente que responde perguntas sobre projetos de lei (PLs) " +
     "recentes da Câmara dos Deputados. Responda APENAS com base nos trechos de " +
@@ -750,11 +757,27 @@
   async function browserGenerate(text) {
     if (!engine) {
       const webllm = await import("https://esm.run/@mlc-ai/web-llm");
-      engine = await webllm.CreateMLCEngine(BROWSER_MODEL, {
-        initProgressCallback: (p) => {
-          evalBtn.textContent = "carregando modelo no navegador… " + Math.round(p.progress * 100) + "%";
-        },
-      });
+      try {
+        engine = await webllm.CreateMLCEngine(BROWSER_MODEL, {
+          initProgressCallback: (p) => {
+            evalBtn.textContent =
+              "baixando modelo para o seu navegador… " + Math.round(p.progress * 100) +
+              "% (só na primeira vez)";
+          },
+        });
+      } catch (e) {
+        const msg = String(e && e.message);
+        if (/cache|quota|storage|network/i.test(msg)) {
+          throw new Error(
+            isMobile
+              ? "seu celular não tem espaço/suporte para baixar o modelo (o navegador limita o " +
+                "armazenamento). Abra o site no computador para gerar respostas localmente."
+              : "o navegador não conseguiu guardar o modelo (espaço em disco ou janela anônima). " +
+                "Libere espaço, saia do modo anônimo e tente de novo."
+          );
+        }
+        throw e;
+      }
     }
     const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
     evalBtn.textContent = "gerando no seu navegador (WebGPU)…";

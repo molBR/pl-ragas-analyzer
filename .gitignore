@@ -3,4 +3,5 @@
 __pycache__/
 data/chroma/
 data/questions.json
+ops/
 results/
