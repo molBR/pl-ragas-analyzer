@@ -887,15 +887,20 @@
                 Math.round(p.progress * 100) + "% (só na primeira vez)";
             },
           };
+          // A short question generates fine on the phone; the real prompt (system +
+          // 4 bills, ~1k tokens) is what kills it, so the fault is the KV-cache /
+          // prefill buffers sized for the model's default context window (Llama 3.2
+          // advertises 128k). Cap both: the prompt never exceeds ~1.5k tokens here.
+          const chatOpts = { context_window_size: 2048, prefill_chunk_size: 256 };
           try {
             worker = makeWorker();
-            engine = await webllm.CreateWebWorkerMLCEngine(worker, id, opts);
+            engine = await webllm.CreateWebWorkerMLCEngine(worker, id, opts, chatOpts);
           } catch (workerErr) {
             // no module workers (or blob URLs blocked) — main thread is the
             // fallback, not the default
             console.warn("[webllm] worker indisponível, usando main thread:", workerErr);
             if (worker) { worker.terminate(); worker = null; }
-            engine = await webllm.CreateMLCEngine(id, opts);
+            engine = await webllm.CreateMLCEngine(id, opts, chatOpts);
           }
           browserModelUsed = label;
         }
@@ -1087,6 +1092,8 @@
       3: "+ progresso escrevendo no DOM a cada tick (como a cadeia faz)",
       4: "+ engine dentro de Web Worker (como a cadeia faz)",
       5: "= browserGenerate() real, a cadeia inteira",
+      6: "prompt REAL (4 PLs, ~1000 tokens) — sem nada da cadeia",
+      7: "prompt REAL + janela de contexto/prefill limitados (a correção)",
     };
     box.textContent = "selftest nível " + selftest + ": " + (LEVELS[selftest] || "?");
     document.body.appendChild(box);
@@ -1117,21 +1124,41 @@
             if (pct % 20 === 0) say("  " + pct + "%");
           },
         };
+        // levels 6/7 exercise the REAL prompt (4 bills of context), which is what
+        // levels 1-4 never did — they generated from a 5-token question
+        const bigPrompt = n >= 6;
+        const chatOpts =
+          n >= 7 ? { context_window_size: 2048, prefill_chunk_size: 256 } : undefined;
+        if (chatOpts) say("limitando contexto: " + JSON.stringify(chatOpts));
+
         let eng;
-        if (n >= 4) {
+        if (n === 4 || n === 6 || n === 7) {
           say("criando engine na Web Worker…");
-          eng = await webllm.CreateWebWorkerMLCEngine(makeWorker(), MODEL, opts);
+          eng = await webllm.CreateWebWorkerMLCEngine(makeWorker(), MODEL, opts, chatOpts);
         } else {
           say("criando engine na thread principal…");
-          eng = await webllm.CreateMLCEngine(MODEL, opts);
+          eng = await webllm.CreateMLCEngine(MODEL, opts, chatOpts);
         }
         say("✓ carregou. gerando…");
+
+        const ctx = pts.slice(0, 4)
+          .map((p) => `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nSituação: ${p.situacao}`)
+          .join("\n\n---\n\n");
+        const messages = bigPrompt
+          ? [
+              { role: "system", content: SYSTEM_PT },
+              { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: Existe algum PL sobre apostas?" },
+            ]
+          : [{ role: "user", content: "Diga apenas: funcionou." }];
+        if (bigPrompt) say("prompt real: ~" + Math.round(ctx.length / 4) + " tokens de contexto");
+
         const out = await eng.chat.completions.create({
-          messages: [{ role: "user", content: "Diga apenas: funcionou." }],
-          max_tokens: 20,
+          messages,
+          temperature: 0.2,
+          max_tokens: bigPrompt ? 512 : 20,
         });
-        say("✓ GEROU: " + out.choices[0].message.content.trim());
-        say("RESULTADO: ✅ nível " + n + " funciona — o culpado está num nível acima");
+        say("✓ GEROU: " + out.choices[0].message.content.trim().slice(0, 120));
+        say("RESULTADO: ✅ nível " + n + " funciona");
       } catch (e) {
         say("✗ FALHOU: " + (e && e.message ? e.message : String(e)));
         say("RESULTADO: ❌ o culpado é o que este nível acrescentou");
