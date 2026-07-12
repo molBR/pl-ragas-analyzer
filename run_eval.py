@@ -50,7 +50,9 @@ def make_judge():
     if JUDGE_PROVIDER == "ollama":
         from openai import AsyncOpenAI
 
-        client = AsyncOpenAI(base_url="http://localhost:11434/v1", api_key="ollama")
+        from ollama_embeddings import OLLAMA_URL
+
+        client = AsyncOpenAI(base_url=f"{OLLAMA_URL}/v1", api_key="ollama")
         return llm_factory(JUDGE_MODEL, provider="openai", client=client, max_tokens=4096)
 
     import anthropic

@@ -1,21 +1,21 @@
 """Minimal RAG over recent Câmara dos Deputados bills.
 
-Index: one embedding per bill (docs are short — no chunking), cosine retrieval
-with numpy. Generation: Claude answers in Portuguese, grounded only on the
-retrieved bills.
+Read-only consumer of the synced store: retrieval and generation run against
+whatever sync_corpus.py already loaded into the Chroma collection (one
+embedding per bill, cosine space). Data loading/refresh is a separate
+process — see sync_corpus.py.
 
 Usage:
-  python rag.py build            # embed corpus -> data/index.npy
   python rag.py ask "pergunta"   # retrieve + answer
 """
 
-import json
 import os
 import pathlib
+import re
 import sys
 
+import chromadb
 import httpx
-import numpy as np
 from dotenv import load_dotenv
 
 from ollama_embeddings import OLLAMA_URL, OllamaEmbedding
@@ -39,62 +39,89 @@ SYSTEM_PT = (
 )
 
 
-def load_corpus() -> list[dict]:
-    return json.loads((DATA / "corpus.json").read_text())
+# Slang dictionary for query expansion: terms the embedding model doesn't map
+# to their real meaning ("tigrinho" = gambling slang, but bge-m3 reads it as
+# animal). Expansion applies to RETRIEVAL only — the generator and the Ragas
+# judge always see the original question. Off by default so eval baselines
+# don't silently change.
+SLANG = [
+    (
+        re.compile(r"\btigrinh\w*\b", re.IGNORECASE),
+        "tigrinho (jogo do tigrinho: apostas online, bets, cassino, jogos de azar)",
+    ),
+]
 
 
-def build_index() -> None:
-    docs = load_corpus()
-    emb = OllamaEmbedding()
-    print(f"embedding {len(docs)} docs with {emb.model}...")
-    vecs = []
-    for i in range(0, len(docs), 16):
-        vecs.extend(emb.embed_texts([d["text"] for d in docs[i : i + 16]]))
-    mat = np.array(vecs, dtype=np.float32)
-    mat /= np.linalg.norm(mat, axis=1, keepdims=True)
-    np.save(DATA / "index.npy", mat)
-    (DATA / "index_meta.json").write_text(json.dumps({"model": emb.model}))
-    print(f"index built: {mat.shape}")
+def expand_query(question: str) -> str:
+    for pattern, expansion in SLANG:
+        question = pattern.sub(expansion, question)
+    return question
 
 
 class Retriever:
     def __init__(self):
-        self.docs = load_corpus()
-        self.mat = np.load(DATA / "index.npy")
-        meta = json.loads((DATA / "index_meta.json").read_text())
-        self.emb = OllamaEmbedding(model=meta["model"])
+        client = chromadb.PersistentClient(path=str(DATA / "chroma"))
+        try:
+            self.col = client.get_collection("pls")
+        except Exception as e:
+            raise SystemExit(
+                "no synced collection found — run `python sync_corpus.py` first"
+            ) from e
+        self.emb = OllamaEmbedding(model=self.col.metadata["embedding_model"])
+        # full doc list comes from the store itself (not corpus.json), so the
+        # runtime depends only on what was actually synced
+        res = self.col.get(include=["documents", "metadatas"])
+        self.docs = [
+            {"id": int(i), "pl": m["pl"], "text": doc}
+            for i, m, doc in zip(res["ids"], res["metadatas"], res["documents"])
+        ]
 
-    def retrieve(self, question: str, k: int = TOP_K, hybrid: bool = False) -> list[dict]:
+    def retrieve(
+        self, question: str, k: int = TOP_K, hybrid: bool = False, expand: bool = False
+    ) -> list[dict]:
         exact = []
         if hybrid:
             # bill numbers carry no semantic signal for the embedding model,
             # so "PL 3452/2026" style mentions get an exact-match lookup first
-            import re
-
             mentioned = {f"PL {n}/{y}" for n, y in re.findall(r"PL\s*(\d+)/(\d{4})", question)}
             exact = [{**d, "score": 1.0} for d in self.docs if d["pl"] in mentioned]
-        q = np.array(self.emb.embed_text(question), dtype=np.float32)
-        q /= np.linalg.norm(q)
-        scores = self.mat @ q
-        top = np.argsort(-scores)
-        exact_ids = {d["id"] for d in exact}
+        q = self.emb.embed_text(expand_query(question) if expand else question)
+        res = self.col.query(
+            query_embeddings=[q],
+            n_results=min(k + len(exact), self.col.count()),
+            include=["documents", "metadatas", "distances"],
+        )
+        exact_ids = {str(d["id"]) for d in exact}
         vector_hits = [
-            {**self.docs[i], "score": float(scores[i])}
-            for i in top
-            if self.docs[i]["id"] not in exact_ids
+            # chroma returns cosine distance; score = 1 - distance ≈ similarity
+            {"id": int(i), "pl": m["pl"], "text": doc, "score": 1.0 - dist}
+            for i, m, doc, dist in zip(
+                res["ids"][0], res["metadatas"][0], res["documents"][0], res["distances"][0]
+            )
+            if i not in exact_ids
         ]
         return (exact + vector_hits)[:k]
 
 
-def generate(question: str, contexts: list[str]) -> str:
+def generate(
+    question: str, contexts: list[str], provider: str | None = None, model: str | None = None
+) -> str:
+    # provider/model default to the env-configured generator, but callers (the
+    # map server's mode selector) can override per request
+    provider = provider or LLM_PROVIDER
+    if model is None:
+        if provider == LLM_PROVIDER:
+            model = GENERATOR_MODEL
+        else:
+            model = "claude-opus-4-8" if provider == "anthropic" else "mistral"
     ctx = "\n\n---\n\n".join(contexts)
     user = f"Contexto:\n\n{ctx}\n\nPergunta: {question}"
 
-    if LLM_PROVIDER == "ollama":
+    if provider == "ollama":
         r = httpx.post(
             f"{OLLAMA_URL}/api/chat",
             json={
-                "model": GENERATOR_MODEL,
+                "model": model,
                 "stream": False,
                 "messages": [
                     {"role": "system", "content": SYSTEM_PT},
@@ -110,7 +137,7 @@ def generate(question: str, contexts: list[str]) -> str:
 
     client = anthropic.Anthropic()
     msg = client.messages.create(
-        model=GENERATOR_MODEL,
+        model=model,
         max_tokens=1024,
         system=SYSTEM_PT,
         messages=[{"role": "user", "content": user}],
@@ -131,10 +158,10 @@ def answer(question: str, k: int = TOP_K) -> dict:
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "build"
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "ask"
     if cmd == "build":
-        build_index()
-    elif cmd == "ask":
+        raise SystemExit("index building moved to the sync process: python sync_corpus.py")
+    if cmd == "ask":
         out = answer(sys.argv[2])
         for h in out["retrieved"]:
             print(f"  [{h['score']:.3f}] {h['pl']}")

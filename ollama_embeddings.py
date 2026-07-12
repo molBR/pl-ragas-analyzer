@@ -6,13 +6,14 @@ the fallback when bge-m3 isn't pulled yet.
 """
 
 import asyncio
+import os
 import typing as t
 
 import httpx
 
 from ragas.embeddings import BaseRagasEmbedding
 
-OLLAMA_URL = "http://localhost:11434"
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
 PREFERRED = "bge-m3"
 FALLBACK = "nomic-embed-text"
 

@@ -1,0 +1,858 @@
+<title>Mapa vetorial — PLs</title>
+<style>
+  :root {
+    --page: #f9f9f7;
+    --surface: #fcfcfb;
+    --ink: #0b0b0b;
+    --ink-2: #52514e;
+    --muted: #898781;
+    --hairline: #e1e0d9;
+    --ring: rgba(11, 11, 11, 0.10);
+    --c0: #2a78d6; --c1: #1baf7a; --c2: #eda100;
+    --c3: #008300; --c4: #4a3aa7; --c5: #e34948;
+    --c6: #e87ba4; --c7: #eb6834;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #0d0d0d;
+      --surface: #1a1a19;
+      --ink: #ffffff;
+      --ink-2: #c3c2b7;
+      --muted: #898781;
+      --hairline: #2c2c2a;
+      --ring: rgba(255, 255, 255, 0.10);
+      --c0: #3987e5; --c1: #199e70; --c2: #c98500;
+      --c3: #008300; --c4: #9085e9; --c5: #e66767;
+      --c6: #d55181; --c7: #d95926;
+    }
+  }
+  :root[data-theme="light"] {
+    --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e;
+    --muted: #898781; --hairline: #e1e0d9; --ring: rgba(11,11,11,0.10);
+    --c0: #2a78d6; --c1: #1baf7a; --c2: #eda100; --c3: #008300;
+    --c4: #4a3aa7; --c5: #e34948; --c6: #e87ba4; --c7: #eb6834;
+  }
+  :root[data-theme="dark"] {
+    --page: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7;
+    --muted: #898781; --hairline: #2c2c2a; --ring: rgba(255,255,255,0.10);
+    --c0: #3987e5; --c1: #199e70; --c2: #c98500; --c3: #008300;
+    --c4: #9085e9; --c5: #e66767; --c6: #d55181; --c7: #d95926;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--page);
+    color: var(--ink);
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    overflow: hidden;
+  }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 14px 20px 10px;
+  }
+  header h1 { font-size: 16px; font-weight: 650; margin: 0; }
+  header .sub { color: var(--ink-2); font-size: 13px; }
+  .stats { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .stat {
+    display: flex; align-items: baseline; gap: 6px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    border-radius: 6px;
+    padding: 3px 10px;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  .stat b { color: var(--ink); font-weight: 600; font-size: 13px; }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 0 20px 10px;
+  }
+  .toolbar input {
+    flex: 0 1 300px;
+    min-width: 180px;
+    padding: 6px 10px;
+    font: inherit;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+  }
+  .toolbar input:focus { outline: 2px solid var(--c0); outline-offset: 1px; }
+  #matches { color: var(--muted); font-size: 12px; min-width: 90px; }
+
+  .legend { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid var(--hairline);
+    background: var(--surface);
+    color: var(--ink-2);
+    border-radius: 999px;
+    padding: 3px 10px 3px 7px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  .chip .dot { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+  .chip[aria-pressed="false"] { opacity: 0.4; }
+  .chip:focus-visible { outline: 2px solid var(--c0); outline-offset: 1px; }
+
+  main { position: relative; flex: 1; min-height: 0; margin: 0 20px 16px; }
+  #map {
+    position: absolute; inset: 0;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 10px;
+    cursor: crosshair;
+    width: 100%; height: 100%;
+  }
+
+  #tip {
+    position: absolute;
+    max-width: 320px;
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: 0 4px 16px var(--ring);
+    border-radius: 8px;
+    padding: 8px 11px;
+    pointer-events: none;
+    display: none;
+    z-index: 3;
+    font-size: 12.5px;
+  }
+  #tip .pl { font-weight: 650; }
+  #tip .em { color: var(--ink-2); margin-top: 2px; }
+  #tip .meta { color: var(--muted); margin-top: 4px; font-size: 11.5px; }
+
+  #panel, #qpanel, #hpanel {
+    position: absolute;
+    top: 12px; right: 12px; bottom: 12px;
+    width: min(340px, 80%);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    box-shadow: 0 6px 24px var(--ring);
+    border-radius: 10px;
+    padding: 14px 16px;
+    overflow-y: auto;
+    display: none;
+    z-index: 2;
+  }
+  #panel.open, #qpanel.open, #hpanel.open { display: block; }
+  #panel .pl { font-size: 15px; font-weight: 650; }
+  #panel dl { margin: 10px 0 0; }
+  #panel dt {
+    color: var(--muted);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin-top: 10px;
+  }
+  #panel dd { margin: 2px 0 0; color: var(--ink-2); }
+  #panel .close, #qpanel .close, #hpanel .close {
+    position: absolute; top: 8px; right: 8px;
+    border: 0; background: none; color: var(--muted);
+    font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px;
+  }
+  #panel .close:hover, #qpanel .close:hover, #hpanel .close:hover { color: var(--ink); }
+
+  #hpanel h2 { font-size: 14px; font-weight: 650; margin: 0 24px 4px 0; }
+  #hpanel .h-empty { color: var(--muted); font-size: 12.5px; margin-top: 8px; }
+  .h-item {
+    border-top: 1px solid var(--hairline);
+    padding: 10px 0;
+    font-size: 12.5px;
+  }
+  .h-item:first-of-type { border-top: 0; }
+  .h-item .h-ts { color: var(--muted); font-size: 11px; }
+  .h-item .h-q { font-weight: 600; margin-top: 2px; }
+  .h-item .h-exp { color: var(--muted); font-style: italic; font-size: 11.5px; }
+  .h-item .h-pls { color: var(--ink-2); margin-top: 4px; font-size: 11.5px; }
+  .h-item .h-a {
+    color: var(--ink-2);
+    margin-top: 6px;
+    padding: 7px 9px;
+    background: var(--page);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    white-space: pre-wrap;
+  }
+  .h-item .h-s { color: var(--muted); margin-top: 4px; font-size: 11.5px; }
+  .hint { color: var(--muted); font-size: 12px; padding: 0 20px 10px; }
+
+  #panel .nb-title {
+    color: var(--muted);
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    margin: 14px 0 4px;
+    padding-top: 10px;
+    border-top: 1px solid var(--hairline);
+  }
+  .nb-item {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%;
+    border: 0; background: none;
+    color: var(--ink-2);
+    font: inherit; font-size: 12.5px;
+    text-align: left;
+    padding: 5px 6px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .nb-item:hover { background: var(--page); color: var(--ink); }
+  .nb-item:focus-visible { outline: 2px solid var(--c0); outline-offset: 1px; }
+  .nb-item .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .nb-item .npl { font-weight: 600; color: var(--ink); flex: none; }
+  .nb-item .nem {
+    flex: 1; min-width: 0;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .nb-item .score { color: var(--muted); flex: none; font-size: 11.5px; }
+
+  .askbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 0 20px 10px;
+  }
+  .askbar input {
+    flex: 0 1 460px;
+    min-width: 220px;
+    padding: 6px 10px;
+    font: inherit;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+  }
+  .askbar input:focus { outline: 2px solid var(--c0); outline-offset: 1px; }
+  .askbar input:disabled { color: var(--muted); }
+  .askbar button {
+    padding: 6px 14px;
+    font: inherit;
+    font-size: 13px;
+    color: var(--ink);
+    background: var(--surface);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .askbar button:hover:not(:disabled) { border-color: var(--muted); }
+  .askbar button:disabled { color: var(--muted); cursor: default; }
+  .askbar button:focus-visible { outline: 2px solid var(--c0); outline-offset: 1px; }
+  #askstate { color: var(--muted); font-size: 12px; }
+  .modes { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .modes-label { color: var(--muted); font-size: 12px; }
+  .chip.mode[aria-pressed="true"] {
+    border-color: var(--c0);
+    color: var(--ink);
+    box-shadow: inset 0 0 0 1px var(--c0);
+    opacity: 1;
+  }
+  .chip.mode[aria-pressed="false"] { opacity: 0.65; }
+  .chip.mode:disabled { opacity: 0.3; cursor: not-allowed; }
+  #qpanel .qq { font-size: 14px; font-weight: 600; padding-right: 24px; }
+  #qpanel .qexp {
+    color: var(--muted);
+    font-size: 11.5px;
+    margin-top: 4px;
+    font-style: italic;
+  }
+  #qpanel .qexp:empty { display: none; }
+  #qpanel .qnote { color: var(--muted); font-size: 11.5px; margin: 10px 0 0; }
+
+  #evalbtn {
+    width: 100%;
+    margin-top: 12px;
+    padding: 7px 12px;
+    font: inherit; font-size: 13px;
+    color: var(--ink);
+    background: var(--page);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  #evalbtn:hover:not(:disabled) { border-color: var(--muted); }
+  #evalbtn:disabled { color: var(--muted); cursor: wait; }
+  #evalout .answer {
+    margin-top: 12px;
+    padding: 10px 12px;
+    background: var(--page);
+    border: 1px solid var(--hairline);
+    border-radius: 8px;
+    font-size: 12.5px;
+    color: var(--ink-2);
+    white-space: pre-wrap;
+  }
+  #evalout .metric {
+    display: flex; align-items: center; gap: 8px;
+    margin-top: 8px;
+    font-size: 12px; color: var(--ink-2);
+  }
+  #evalout .metric .mname { flex: 0 0 118px; }
+  #evalout .metric .bar {
+    flex: 1; height: 6px;
+    background: var(--hairline);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  #evalout .metric .bar i {
+    display: block; height: 100%;
+    background: var(--c0);
+    border-radius: 3px;
+  }
+  #evalout .metric .mval { flex: 0 0 44px; text-align: right; color: var(--ink); }
+  #evalout .judge { color: var(--muted); font-size: 11px; margin-top: 8px; }
+  #evalout .err { color: var(--c5); font-size: 12px; margin-top: 10px; }
+</style>
+
+<header>
+  <h1>Mapa vetorial da coleção <span class="mono">pls</span></h1>
+  <span class="sub">cada ponto é um PL; distância ≈ similaridade semântica (PCA 2D)</span>
+  <div class="stats" id="stats"></div>
+</header>
+
+<div class="toolbar">
+  <input id="q" type="search" placeholder="buscar por PL, ementa ou autor…" aria-label="Buscar projetos de lei" />
+  <span id="matches"></span>
+  <div class="legend" id="legend" role="group" aria-label="Grupos temáticos"></div>
+</div>
+
+<div class="askbar">
+  <input id="ask" type="text" placeholder="fazer uma pergunta ao acervo…"
+         aria-label="Fazer uma pergunta ao acervo" />
+  <button id="askbtn">Perguntar</button>
+  <button id="dictbtn" class="chip" aria-pressed="true"
+          title="expande gírias antes do embedding (ex.: tigrinho → apostas online); só afeta a recuperação">
+    dicionário de gírias: <b>ligado</b>
+  </button>
+  <button id="askclear" hidden>Limpar</button>
+  <button id="histbtn">Histórico</button>
+  <div class="modes" role="radiogroup" aria-label="Modo de geração da resposta">
+    <span class="modes-label">resposta via:</span>
+    <button class="chip mode" data-mode="anthropic" aria-pressed="false"
+            title="gera com Claude pela API da Anthropic (requer créditos)">Claude API</button>
+    <button class="chip mode" data-mode="ollama" aria-pressed="true"
+            title="gera com o modelo local do servidor (Ollama)">Ollama servidor</button>
+    <button class="chip mode" data-mode="browser" aria-pressed="false"
+            title="gera no SEU navegador via WebGPU (baixa ~1GB de modelo na primeira vez); o servidor só avalia com Ragas">seu navegador (WebGPU)</button>
+  </div>
+  <span id="askstate"></span>
+</div>
+
+<main>
+  <canvas id="map"></canvas>
+  <div id="tip" role="status"></div>
+  <aside id="qpanel" aria-label="Resultado da pergunta">
+    <button class="close" aria-label="Fechar">✕</button>
+    <div class="qq"></div>
+    <div class="qexp"></div>
+    <div class="nb-title">onde caiu — 12 PLs mais próximos <span class="mono">(cosseno)</span></div>
+    <div class="nb-list"></div>
+    <p class="qnote">✕ marca a posição da pergunta no mapa; os <b>4 primeiros</b> da lista
+    são o contexto que o <span class="mono">rag.py</span> usaria (k=4).</p>
+    <button id="evalbtn">Gerar resposta e avaliar com Ragas (usa API, ~centavos)</button>
+    <div id="evalout"></div>
+  </aside>
+  <aside id="hpanel" aria-label="Histórico de perguntas">
+    <button class="close" aria-label="Fechar">✕</button>
+    <h2>Histórico de perguntas</h2>
+    <div class="h-list"></div>
+  </aside>
+  <aside id="panel" aria-label="Detalhe do PL">
+    <button class="close" aria-label="Fechar">✕</button>
+    <div class="pl mono"></div>
+    <dl>
+      <dt>Ementa</dt><dd class="d-ementa"></dd>
+      <dt>Autor</dt><dd class="d-autor"></dd>
+      <dt>Apresentação</dt><dd class="d-data mono"></dd>
+      <dt>Situação</dt><dd class="d-sit"></dd>
+      <dt>Grupo</dt><dd class="d-grupo"></dd>
+    </dl>
+    <div class="nb-title">12 PLs mais próximos <span class="mono">(cosseno, 1024 dims)</span></div>
+    <div class="nb-list"></div>
+  </aside>
+</main>
+<p class="hint">passe o mouse para ler · clique para fixar o detalhe · clique nos grupos para filtrar</p>
+
+<script>
+  const DATA = /*__DATA__*/;
+  const pts = DATA.points;
+  const K = DATA.clusters.length;
+
+  const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const clusterColor = (c) => css("--c" + c);
+
+  // ---- stats ----
+  document.getElementById("stats").innerHTML = [
+    ["documentos", pts.length],
+    ["modelo", DATA.model],
+    ["dimensões", DATA.dims],
+    ["período", DATA.dateRange[0] + " → " + DATA.dateRange[1]],
+  ].map(([l, v]) => `<span class="stat">${l} <b class="mono">${v}</b></span>`).join("");
+
+  // ---- legend ----
+  const visible = new Array(K).fill(true);
+  const legend = document.getElementById("legend");
+  DATA.clusters.forEach((name, i) => {
+    const b = document.createElement("button");
+    b.className = "chip";
+    b.setAttribute("aria-pressed", "true");
+    b.innerHTML = `<span class="dot" style="background:var(--c${i})"></span>${name}`;
+    b.onclick = () => {
+      visible[i] = !visible[i];
+      b.setAttribute("aria-pressed", String(visible[i]));
+      draw();
+    };
+    legend.appendChild(b);
+  });
+
+  // ---- search ----
+  let query = "";
+  const matchesEl = document.getElementById("matches");
+  const norm = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  const matches = (p) =>
+    !query || norm(p.pl + " " + p.ementa + " " + p.autor).includes(query);
+  document.getElementById("q").addEventListener("input", (e) => {
+    query = norm(e.target.value.trim());
+    const n = query ? pts.filter(matches).length : null;
+    matchesEl.textContent = n === null ? "" : n + " encontrado(s)";
+    draw();
+  });
+
+  // ---- canvas ----
+  const canvas = document.getElementById("map");
+  const ctx = canvas.getContext("2d");
+  const PAD = 28, R = 3.5;
+  let W = 0, H = 0, pinned = null, hovered = null, asked = null;
+
+  const px = (p) => PAD + p.x * (W - 2 * PAD);
+  const py = (p) => PAD + (1 - p.y) * (H - 2 * PAD);
+
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    W = r.width; H = r.height;
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = W * dpr;
+    canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, W, H);
+    const surface = css("--surface"), mutedInk = css("--muted");
+    const active = (p) => visible[p.c] && matches(p);
+
+    // dimmed layer first, active on top
+    for (const pass of [false, true]) {
+      for (const p of pts) {
+        if (!visible[p.c] || active(p) !== pass) continue;
+        ctx.beginPath();
+        ctx.arc(px(p), py(p), R, 0, 7);
+        if (pass) {
+          ctx.fillStyle = clusterColor(p.c);
+          ctx.globalAlpha = 0.9;
+        } else {
+          ctx.fillStyle = mutedInk;
+          ctx.globalAlpha = 0.18;
+        }
+        ctx.fill();
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = surface;   // 2px surface ring separates overlaps
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+      }
+    }
+
+    // cluster keyword labels at centroid (direct labels — identity not color-alone)
+    ctx.font = "600 11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    for (let c = 0; c < K; c++) {
+      if (!visible[c]) continue;
+      const members = pts.filter((p) => p.c === c);
+      if (!members.length) continue;
+      const cx = members.reduce((s, p) => s + px(p), 0) / members.length;
+      const cy = members.reduce((s, p) => s + py(p), 0) / members.length;
+      const label = DATA.clusters[c].split(" · ")[0];
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = surface;
+      ctx.strokeText(label, cx, cy - 10);
+      ctx.fillStyle = css("--ink-2");
+      ctx.fillText(label, cx, cy - 10);
+    }
+
+    // question marker: ✕ where the query landed, dashed lines to the RAG top-4
+    if (asked) {
+      const qx = PAD + Math.min(Math.max(asked.x, -0.04), 1.04) * (W - 2 * PAD);
+      const qy = PAD + (1 - Math.min(Math.max(asked.y, -0.04), 1.04)) * (H - 2 * PAD);
+      const ink = css("--ink");
+      ctx.strokeStyle = ink;
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = 1.3;
+      for (const [j] of asked.top.slice(0, 4)) {
+        ctx.beginPath();
+        ctx.moveTo(qx, qy);
+        ctx.lineTo(px(pts[j]), py(pts[j]));
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      for (const [j] of asked.top.slice(0, 4)) {
+        ctx.beginPath();
+        ctx.arc(px(pts[j]), py(pts[j]), R + 3, 0, 7);
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+      }
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.moveTo(qx - 6, qy - 6); ctx.lineTo(qx + 6, qy + 6);
+      ctx.moveTo(qx - 6, qy + 6); ctx.lineTo(qx + 6, qy - 6);
+      ctx.stroke();
+      ctx.font = "600 11px system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = surface;
+      ctx.strokeText("pergunta", qx, qy - 12);
+      ctx.fillStyle = ink;
+      ctx.fillText("pergunta", qx, qy - 12);
+    }
+
+    // pinned point: connect to its 12 nearest neighbours (full-space cosine)
+    if (pinned) {
+      ctx.strokeStyle = mutedInk;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1;
+      for (const [j] of pinned.nb) {
+        ctx.beginPath();
+        ctx.moveTo(px(pinned), py(pinned));
+        ctx.lineTo(px(pts[j]), py(pts[j]));
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      for (const [j] of pinned.nb) {
+        ctx.beginPath();
+        ctx.arc(px(pts[j]), py(pts[j]), R + 2.5, 0, 7);
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+      }
+    }
+
+    for (const sel of [hovered, pinned]) {
+      if (!sel) continue;
+      ctx.beginPath();
+      ctx.arc(px(sel), py(sel), R + 3, 0, 7);
+      ctx.strokeStyle = css("--ink");
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  }
+
+  function nearest(mx, my) {
+    let best = null, bd = 14;
+    for (const p of pts) {
+      if (!visible[p.c] || !matches(p)) continue;
+      const d = Math.hypot(px(p) - mx, py(p) - my);
+      if (d < bd) { bd = d; best = p; }
+    }
+    return best;
+  }
+
+  // ---- tooltip + panel ----
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const tip = document.getElementById("tip");
+  canvas.addEventListener("mousemove", (e) => {
+    const r = canvas.getBoundingClientRect();
+    const p = nearest(e.clientX - r.left, e.clientY - r.top);
+    if (p !== hovered) { hovered = p; draw(); }
+    if (!p) { tip.style.display = "none"; return; }
+    tip.innerHTML =
+      `<div class="pl mono">${p.pl}</div>` +
+      `<div class="em">${esc(p.ementa.slice(0, 180))}${p.ementa.length > 180 ? "…" : ""}</div>` +
+      `<div class="meta">${esc(p.autor)} · ${p.data}</div>`;
+    tip.style.display = "block";
+    const x = Math.min(px(p) + 14, W - 330), y = Math.min(py(p) + 14, H - 110);
+    tip.style.left = Math.max(6, x) + "px";
+    tip.style.top = Math.max(6, y) + "px";
+  });
+  canvas.addEventListener("mouseleave", () => {
+    hovered = null; tip.style.display = "none"; draw();
+  });
+
+  const panel = document.getElementById("panel");
+
+  function pin(p) {
+    pinned = p;
+    if (!p) { panel.classList.remove("open"); draw(); return; }
+    document.getElementById("qpanel").classList.remove("open");
+    document.getElementById("hpanel").classList.remove("open");
+    panel.querySelector(".pl").textContent = p.pl;
+    panel.querySelector(".d-ementa").textContent = p.ementa;
+    panel.querySelector(".d-autor").textContent = p.autor || "—";
+    panel.querySelector(".d-data").textContent = p.data || "—";
+    panel.querySelector(".d-sit").textContent = p.situacao || "—";
+    panel.querySelector(".d-grupo").textContent = DATA.clusters[p.c];
+    const list = panel.querySelector(".nb-list");
+    list.innerHTML = "";
+    for (const [j, s] of p.nb) {
+      const q = pts[j];
+      const b = document.createElement("button");
+      b.className = "nb-item";
+      b.title = q.ementa;
+      b.innerHTML =
+        `<span class="dot" style="background:var(--c${q.c})"></span>` +
+        `<span class="npl mono">${q.pl}</span>` +
+        `<span class="nem">${esc(q.ementa)}</span>` +
+        `<span class="score mono">${s.toFixed(3)}</span>`;
+      b.onclick = () => pin(q);
+      list.appendChild(b);
+    }
+    panel.classList.add("open");
+    panel.scrollTop = 0;
+    draw();
+  }
+
+  canvas.addEventListener("click", (e) => {
+    const r = canvas.getBoundingClientRect();
+    pin(nearest(e.clientX - r.left, e.clientY - r.top));
+  });
+  panel.querySelector(".close").onclick = () => pin(null);
+
+  // ---- ask (only when served by visualize_store.py --serve) ----
+  const askIn = document.getElementById("ask");
+  const askBtn = document.getElementById("askbtn");
+  const askClear = document.getElementById("askclear");
+  const askState = document.getElementById("askstate");
+  const qpanel = document.getElementById("qpanel");
+  const dictBtn = document.getElementById("dictbtn");
+  let useDict = true;
+  dictBtn.onclick = () => {
+    useDict = !useDict;
+    dictBtn.setAttribute("aria-pressed", String(useDict));
+    dictBtn.innerHTML = "dicionário de gírias: <b>" + (useDict ? "ligado" : "desligado") + "</b>";
+    if (asked) askQuestion();  // re-run the last question under the new setting
+  };
+
+  fetch("ping").then((r) => { if (!r.ok) throw 0; }).catch(() => {
+    askIn.disabled = true;
+    askBtn.disabled = true;
+    dictBtn.disabled = true;
+    askIn.placeholder = "perguntas ao vivo: rode `python visualize_store.py --serve` e abra localhost:8765";
+  });
+
+  async function askQuestion() {
+    const text = askIn.value.trim();
+    if (!text || askBtn.disabled) return;
+    askState.textContent = "embedando pergunta…";
+    try {
+      const r = await fetch("ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: text, dict: useDict }),
+      });
+      if (!r.ok) throw new Error(r.status);
+      asked = await r.json();
+      askState.textContent = "";
+      askClear.hidden = false;
+      pin(null);
+      const list = qpanel.querySelector(".nb-list");
+      qpanel.querySelector(".qq").textContent = "“" + text + "”";
+      qpanel.querySelector(".qexp").textContent =
+        asked.expanded ? "embedada como: “" + asked.expanded + "”" : "";
+      list.innerHTML = "";
+      asked.top.forEach(([j, s], rank) => {
+        const q = pts[j];
+        const b = document.createElement("button");
+        b.className = "nb-item";
+        b.title = q.ementa;
+        b.style.fontWeight = rank < 4 ? "600" : "";
+        b.innerHTML =
+          `<span class="dot" style="background:var(--c${q.c})"></span>` +
+          `<span class="npl mono">${q.pl}</span>` +
+          `<span class="nem">${esc(q.ementa)}</span>` +
+          `<span class="score mono">${s.toFixed(3)}</span>`;
+        b.onclick = () => { qpanel.classList.remove("open"); pin(q); };
+        list.appendChild(b);
+      });
+      document.getElementById("evalout").innerHTML = "";
+      evalBtn.disabled = false;
+      evalBtn.textContent = EVAL_LABEL;
+      document.getElementById("hpanel").classList.remove("open");
+      qpanel.classList.add("open");
+      qpanel.scrollTop = 0;
+      draw();
+    } catch (e) {
+      askState.textContent = "falhou — o servidor local está rodando? (" + e.message + ")";
+    }
+  }
+
+  // ---- generation mode selector ----
+  const MODE_LABELS = {
+    anthropic: "Claude API",
+    ollama: "Ollama (servidor)",
+    browser: "seu navegador (WebGPU)",
+  };
+  let genMode = "ollama";
+  const modeChips = [...document.querySelectorAll(".chip.mode")];
+  modeChips.forEach((c) => {
+    c.onclick = () => {
+      genMode = c.dataset.mode;
+      modeChips.forEach((x) => x.setAttribute("aria-pressed", String(x === c)));
+    };
+  });
+  const browserChip = modeChips.find((c) => c.dataset.mode === "browser");
+  if (!navigator.gpu) {
+    browserChip.disabled = true;
+    browserChip.title = "este navegador não expõe WebGPU (use Chrome/Edge/Safari recentes)";
+  }
+
+  // ---- in-browser generation (WebLLM via WebGPU, visitor's own hardware) ----
+  const BROWSER_MODEL = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
+  const SYSTEM_PT =
+    "Você é um assistente que responde perguntas sobre projetos de lei (PLs) " +
+    "recentes da Câmara dos Deputados. Responda APENAS com base nos trechos de " +
+    "contexto fornecidos, em português. Sempre cite o número do PL relevante " +
+    "(ex.: PL 3455/2026). Se o contexto não contém a resposta, diga claramente " +
+    "que a informação não está disponível no contexto.";
+  let engine = null;
+
+  const docText = (p) =>
+    `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nData de apresentação: ${p.data}\nSituação atual: ${p.situacao}`;
+
+  async function browserGenerate(text) {
+    if (!engine) {
+      const webllm = await import("https://esm.run/@mlc-ai/web-llm");
+      engine = await webllm.CreateMLCEngine(BROWSER_MODEL, {
+        initProgressCallback: (p) => {
+          evalBtn.textContent = "carregando modelo no navegador… " + Math.round(p.progress * 100) + "%";
+        },
+      });
+    }
+    const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
+    evalBtn.textContent = "gerando no seu navegador (WebGPU)…";
+    const out = await engine.chat.completions.create({
+      messages: [
+        { role: "system", content: SYSTEM_PT },
+        { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: " + text },
+      ],
+      temperature: 0.2,
+      max_tokens: 512,
+    });
+    return out.choices[0].message.content;
+  }
+
+  // ---- generate + Ragas evaluation ----
+  const evalBtn = document.getElementById("evalbtn");
+  const evalOut = document.getElementById("evalout");
+  const EVAL_LABEL = evalBtn.textContent;
+
+  const metricRow = (name, v) =>
+    v == null
+      ? `<div class="metric"><span class="mname">${name}</span><span class="mval mono">NA</span></div>`
+      : `<div class="metric"><span class="mname">${name}</span>` +
+        `<div class="bar"><i style="width:${Math.round(v * 100)}%"></i></div>` +
+        `<span class="mval mono">${v.toFixed(3)}</span></div>`;
+
+  evalBtn.onclick = async () => {
+    const text = askIn.value.trim() || qpanel.querySelector(".qq").textContent.replace(/[“”]/g, "");
+    if (!text) return;
+    evalBtn.disabled = true;
+    evalBtn.textContent = "gerando resposta e avaliando… (pode levar ~1 min)";
+    evalOut.innerHTML = "";
+    try {
+      const body = { question: text, dict: useDict, id: asked && asked.id, mode: genMode };
+      if (genMode === "browser") {
+        body.answer = await browserGenerate(text);  // generated on visitor's GPU
+        evalBtn.textContent = "avaliando com Ragas no servidor…";
+      }
+      const r = await fetch("answer", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || r.status);
+      evalOut.innerHTML =
+        `<div class="answer">${esc(d.answer)}</div>` +
+        metricRow("faithfulness", d.scores.faithfulness) +
+        metricRow("answer relevancy", d.scores.answer_relevancy) +
+        `<div class="judge">gerador: ${MODE_LABELS[genMode] || genMode} · juiz: ` +
+        `<span class="mono">${d.judge}</span> · contexto k=4 acima · métricas sem referência</div>`;
+    } catch (e) {
+      evalOut.innerHTML = `<div class="err">falhou: ${esc(String(e.message))}</div>`;
+      evalBtn.disabled = false;
+    }
+    evalBtn.textContent = EVAL_LABEL;
+    evalBtn.disabled = false;
+  };
+  askBtn.onclick = askQuestion;
+  askIn.addEventListener("keydown", (e) => { if (e.key === "Enter") askQuestion(); });
+  askClear.onclick = () => {
+    asked = null;
+    askClear.hidden = true;
+    askIn.value = "";
+    qpanel.classList.remove("open");
+    draw();
+  };
+  qpanel.querySelector(".close").onclick = () => qpanel.classList.remove("open");
+
+  // ---- question history (data/questions.json via GET /history) ----
+  const hpanel = document.getElementById("hpanel");
+  const histBtn = document.getElementById("histbtn");
+  hpanel.querySelector(".close").onclick = () => hpanel.classList.remove("open");
+
+  histBtn.onclick = async () => {
+    try {
+      const r = await fetch("history");
+      if (!r.ok) throw new Error(r.status);
+      const d = await r.json();
+      const list = hpanel.querySelector(".h-list");
+      if (!d.questions.length) {
+        list.innerHTML = `<div class="h-empty">nenhuma pergunta registrada ainda.</div>`;
+      } else {
+        list.innerHTML = d.questions.map((q) => {
+          const ts = q.ts ? q.ts.replace("T", " ") : "";
+          const plsLine = (q.pls || [])
+            .map((p) => `${p.pl} (${p.score.toFixed(3)})`).join(" · ");
+          const s = q.scores || {};
+          const fmt = (v) => (v == null ? "NA" : v.toFixed(3));
+          return `<div class="h-item">
+            <div class="h-ts mono">${ts} · dicionário ${q.dict ? "ligado" : "desligado"}</div>
+            <div class="h-q">${esc(q.question)}</div>
+            ${q.expanded ? `<div class="h-exp">embedada como: “${esc(q.expanded)}”</div>` : ""}
+            <div class="h-pls mono">${plsLine}</div>
+            ${q.answer ? `<div class="h-a">${esc(q.answer)}</div>
+              <div class="h-s mono">faithfulness ${fmt(s.faithfulness)} · answer relevancy ${fmt(s.answer_relevancy)} · juiz ${q.judge || "?"}${q.mode ? " · modo " + q.mode : ""}</div>`
+              : `<div class="h-s">sem resposta gerada</div>`}
+          </div>`;
+        }).join("");
+      }
+      panel.classList.remove("open");
+      qpanel.classList.remove("open");
+      hpanel.classList.add("open");
+      hpanel.scrollTop = 0;
+    } catch (e) {
+      askState.textContent = "histórico indisponível — o servidor local está rodando?";
+    }
+  };
+
+  // ---- theme & size reactivity ----
+  new ResizeObserver(resize).observe(canvas);
+  new MutationObserver(draw).observe(document.documentElement, {
+    attributes: true, attributeFilter: ["data-theme"],
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+  resize();
+</script>

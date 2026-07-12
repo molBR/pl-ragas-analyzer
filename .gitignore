@@ -1,5 +1,6 @@
 .venv/
 .env
 __pycache__/
-data/index.npy
+data/chroma/
+data/questions.json
 results/

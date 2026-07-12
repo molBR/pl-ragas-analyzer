@@ -3,8 +3,8 @@
 > **Abstract (English).** A minimal RAG (Retrieval-Augmented Generation) system
 > built over recent bills (PLs) from the Brazilian Chamber of Deputies and
 > evaluated end-to-end with [Ragas](https://docs.ragas.io), using Claude as the
-> LLM-as-judge. The RAG itself is deliberately tiny (numpy cosine retrieval, no
-> vector database) — the subject of study is the **evaluation**: measuring
+> LLM-as-judge. The RAG itself is deliberately tiny (cosine retrieval over a
+> local embedded Chroma collection) — the subject of study is the **evaluation**: measuring
 > faithfulness, answer relevancy, retrieval precision/recall and noise
 > robustness, then running ablation experiments (no-retrieval, k-sweep, noise
 > injection, hybrid retrieval) to watch the metrics catch real failures. The
@@ -19,7 +19,8 @@ ponta com [Ragas](https://docs.ragas.io) usando **Claude como juiz
 (LLM-as-judge)**.
 
 O objetivo não é o RAG em si (ele é propositalmente pequeno — busca por
-cosseno com numpy, sem banco vetorial). O objetivo é a **avaliação**: medir
+cosseno num banco vetorial local embutido, o [Chroma](https://www.trychroma.com/)).
+O objetivo é a **avaliação**: medir
 fidelidade, relevância, precisão/recall da recuperação e robustez a ruído, e
 rodar experimentos de ablação para ver as métricas capturando falhas reais.
 
@@ -38,7 +39,7 @@ API gratuita, sem chave: `https://dadosabertos.camara.leg.br/api/v2`.
 
 ```
 fetch_corpus.py   API da Câmara → data/corpus.json (100 PLs, 1 doc curto cada)
-rag.py            embeddings (Ollama bge-m3) → top-k por cosseno → Claude responde em PT
+rag.py            embeddings (Ollama bge-m3) → Chroma local (top-k por cosseno) → Claude responde em PT
 run_eval.py       roda 6 métricas do Ragas sobre 16 perguntas escritas à mão
 experiments/      DiscreteMetric customizada ("a resposta cita o número do PL?")
 results/          um CSV por execução
@@ -79,16 +80,16 @@ python3.11 -m venv .venv
 ## Como rodar
 
 ```sh
-# 1. baixar o corpus (100 PLs recentes, ~2 min, com rate limiting educado)
-.venv/bin/python fetch_corpus.py
+# 1. SINCRONIZAR (processo de carga): baixa TODOS os PLs do ano (~3.400,
+#    ~30-40 min) e carrega na coleção Chroma, de forma incremental e
+#    idempotente (só embeda o que mudou; remove o que sumiu da API)
+.venv/bin/python sync_corpus.py
+.venv/bin/python sync_corpus.py --limit 20   # smoke test rápido
 
-# 2. construir o índice de embeddings
-.venv/bin/python rag.py build
-
-# 3. testar interativamente
+# 2. USAR (processo de execução, só leitura do que já foi sincronizado)
 .venv/bin/python rag.py ask "Há algum PL recente sobre celulares em presídios?"
 
-# 4. rodar a avaliação (16 perguntas × 6 métricas, juiz Claude — custa ~US$1-2 por execução)
+# 3. rodar a avaliação (16 perguntas × 6 métricas, juiz Claude — custa ~US$1-2 por execução)
 .venv/bin/python run_eval.py --out baseline
 ```
 
