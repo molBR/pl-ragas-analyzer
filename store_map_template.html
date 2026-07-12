@@ -779,19 +779,36 @@
       f16 = false;
       gpuInfo.error = String(e && e.message);
     }
-    const q = f16 ? "q4f16_1" : "q4f32_1";
-    const tag = f16 ? "" : " f32";
-    MODEL_CHAIN = isMobile
-      ? [
-          [`Qwen2.5-0.5B-Instruct-${q}-MLC`, `Qwen2.5 0.5B${tag}`],
-          [`SmolLM2-360M-Instruct-${q}-MLC`, `SmolLM2 360M${tag}`],
-          [`SmolLM2-135M-Instruct-${q}-MLC`, `SmolLM2 135M${tag}`],
-        ]
-      : [
-          [`Qwen2.5-1.5B-Instruct-${q}-MLC`, `Qwen2.5 1.5B${tag}`],
-          [`Qwen2.5-0.5B-Instruct-${q}-MLC`, `Qwen2.5 0.5B${tag}`],
-          [`SmolLM2-360M-Instruct-${q}-MLC`, `SmolLM2 360M${tag}`],
-        ];
+    // every id below was checked against WebLLM's prebuiltAppConfig — an id that
+    // isn't in the catalog fails with "Cannot find model record", wasting a rung
+    // of the ladder. Note SmolLM2-135M only ships unquantized (q0f16/q0f32).
+    // The q0 builds are kept as a last resort on purpose: the q4 kernels are what
+    // trip the mapAsync bug on some Adreno drivers, so a different path may load.
+    MODEL_CHAIN = f16
+      ? isMobile
+        ? [
+            ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B"],
+            ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M"],
+            ["SmolLM2-360M-Instruct-q0f16-MLC", "SmolLM2 360M (sem quantização)"],
+            ["SmolLM2-135M-Instruct-q0f16-MLC", "SmolLM2 135M (sem quantização)"],
+          ]
+        : [
+            ["Qwen2.5-1.5B-Instruct-q4f16_1-MLC", "Qwen2.5 1.5B"],
+            ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B"],
+            ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M"],
+            ["SmolLM2-135M-Instruct-q0f16-MLC", "SmolLM2 135M (sem quantização)"],
+          ]
+      : isMobile
+        ? [
+            ["Qwen2.5-0.5B-Instruct-q4f32_1-MLC", "Qwen2.5 0.5B f32"],
+            ["SmolLM2-360M-Instruct-q4f32_1-MLC", "SmolLM2 360M f32"],
+            ["SmolLM2-135M-Instruct-q0f32-MLC", "SmolLM2 135M f32 (sem quantização)"],
+          ]
+        : [
+            ["Qwen2.5-1.5B-Instruct-q4f32_1-MLC", "Qwen2.5 1.5B f32"],
+            ["Qwen2.5-0.5B-Instruct-q4f32_1-MLC", "Qwen2.5 0.5B f32"],
+            ["SmolLM2-360M-Instruct-q4f32_1-MLC", "SmolLM2 360M f32"],
+          ];
     return f16;
   }
   let browserModelUsed = null;
