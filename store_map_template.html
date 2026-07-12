@@ -1124,41 +1124,55 @@
             if (pct % 20 === 0) say("  " + pct + "%");
           },
         };
-        // levels 6/7 exercise the REAL prompt (4 bills of context), which is what
-        // levels 1-4 never did — they generated from a 5-token question
+        // levels >= 6 exercise the REAL prompt. Capping context_window_size didn't
+        // help, so prompt LENGTH and output LENGTH are now separate knobs: a long
+        // prefill takes seconds of GPU compute, and Android kills a GPU context
+        // that runs too long (device lost -> the buffer dies mid-mapAsync). The
+        // matrix below tells a size problem apart from a duration problem.
+        const qs = new URLSearchParams(location.search);
+        const nDocs = Math.min(Number(qs.get("docs") ?? 4), 8);   // context length
+        const maxTok = Number(qs.get("max") ?? 512);              // decode length
+        const smallModel = qs.get("model") === "small";
+        const modelId = smallModel ? "Qwen2.5-0.5B-Instruct-q4f32_1-MLC" : MODEL;
         const bigPrompt = n >= 6;
         const chatOpts =
           n >= 7 ? { context_window_size: 2048, prefill_chunk_size: 256 } : undefined;
+        if (bigPrompt) {
+          say(`params: docs=${nDocs} max_tokens=${maxTok} modelo=${smallModel ? "0.5B" : "1B"}`);
+        }
         if (chatOpts) say("limitando contexto: " + JSON.stringify(chatOpts));
 
         let eng;
-        if (n === 4 || n === 6 || n === 7) {
+        if (n === 4 || n >= 6) {
           say("criando engine na Web Worker…");
-          eng = await webllm.CreateWebWorkerMLCEngine(makeWorker(), MODEL, opts, chatOpts);
+          eng = await webllm.CreateWebWorkerMLCEngine(makeWorker(), modelId, opts, chatOpts);
         } else {
           say("criando engine na thread principal…");
-          eng = await webllm.CreateMLCEngine(MODEL, opts, chatOpts);
+          eng = await webllm.CreateMLCEngine(modelId, opts, chatOpts);
         }
         say("✓ carregou. gerando…");
 
-        const ctx = pts.slice(0, 4)
+        const ctx = pts.slice(0, nDocs)
           .map((p) => `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nSituação: ${p.situacao}`)
           .join("\n\n---\n\n");
         const messages = bigPrompt
           ? [
               { role: "system", content: SYSTEM_PT },
-              { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: Existe algum PL sobre apostas?" },
+              { role: "user", content: (nDocs ? "Contexto:\n\n" + ctx + "\n\n" : "") +
+                  "Pergunta: Existe algum PL sobre apostas?" },
             ]
           : [{ role: "user", content: "Diga apenas: funcionou." }];
-        if (bigPrompt) say("prompt real: ~" + Math.round(ctx.length / 4) + " tokens de contexto");
+        if (bigPrompt) say("contexto: ~" + Math.round(ctx.length / 4) + " tokens");
 
+        const t1 = performance.now();
         const out = await eng.chat.completions.create({
           messages,
           temperature: 0.2,
-          max_tokens: bigPrompt ? 512 : 20,
+          max_tokens: bigPrompt ? maxTok : 20,
         });
-        say("✓ GEROU: " + out.choices[0].message.content.trim().slice(0, 120));
-        say("RESULTADO: ✅ nível " + n + " funciona");
+        say(`✓ GEROU em ${((performance.now() - t1) / 1000).toFixed(1)}s: ` +
+            out.choices[0].message.content.trim().slice(0, 100));
+        say("RESULTADO: ✅ funciona");
       } catch (e) {
         say("✗ FALHOU: " + (e && e.message ? e.message : String(e)));
         say("RESULTADO: ❌ o culpado é o que este nível acrescentou");
