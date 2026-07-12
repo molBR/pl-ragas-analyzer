@@ -50,9 +50,12 @@
 </div>
 <div class="row">
   <button data-test="gpu">E · só inspecionar a GPU (não baixa nada)</button>
+  <button data-test="canvas-main">F · COM canvas do mapa · main thread</button>
+  <button data-test="canvas-worker">G · COM canvas do mapa · worker</button>
   <button id="clear">limpar log</button>
 </div>
 
+<canvas id="mapish" style="display:none;width:100%;height:60vh;border:1px solid #ccc;border-radius:8px"></canvas>
 <pre id="log">pronto.</pre>
 
 <script type="module">
@@ -99,10 +102,35 @@
     }
   }
 
+  // reproduce the map page's canvas: full-width, device-pixel-ratio scaled, a few
+  // thousand arcs — this is the one thing /test lacks and the map page has, so if
+  // the GPU budget is what's killing the model load, it shows up here
+  function paintMapishCanvas() {
+    const c = document.getElementById("mapish");
+    c.style.display = "block";
+    const r = c.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    c.width = r.width * dpr;
+    c.height = r.height * dpr;
+    const ctx = c.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    for (let i = 0; i < 3302; i++) {
+      ctx.beginPath();
+      ctx.arc(Math.random() * r.width, Math.random() * r.height, 3.5, 0, 7);
+      ctx.fillStyle = "hsl(" + (i % 360) + " 70% 55%)";
+      ctx.fill();
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+    log(`canvas do mapa criado: ${c.width}×${c.height} px (dpr ${dpr}), 3302 pontos`);
+  }
+
   async function runTest(kind) {
     const model = modelSel.value;
     const url = kind.endsWith("pinned") ? PINNED : LATEST;
-    const useWorker = kind.startsWith("worker");
+    const useWorker = kind.startsWith("worker") || kind === "canvas-worker";
+    if (kind.startsWith("canvas")) paintMapishCanvas();
     log(`\n=== ${kind} · ${model} ===`);
     log("importando " + url);
     let engine = null, worker = null;
