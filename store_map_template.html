@@ -821,12 +821,34 @@
   const docText = (p) =>
     `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nData de apresentação: ${p.data}\nSituação atual: ${p.situacao}`;
 
+  // The engine runs in a Web Worker, as WebLLM recommends. On the main thread it
+  // shares a thread with this page's canvas (thousands of points, redraws on
+  // hover/resize), and that jank interrupts the async GPU buffer mapping mid-load
+  // — the buffer gets torn down while mapAsync is still pending ("Buffer was
+  // unmapped before mapping was resolved"). Same model, same phone, works in the
+  // official demo precisely because the demo isolates it in a worker.
+  let worker = null;
+
+  function makeWorker() {
+    const src =
+      'import { WebWorkerMLCEngineHandler } from "https://esm.run/@mlc-ai/web-llm";\n' +
+      "const handler = new WebWorkerMLCEngineHandler();\n" +
+      "self.onmessage = (msg) => handler.onmessage(msg);\n";
+    const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+    return new Worker(url, { type: "module" });
+  }
+
   async function disposeEngine() {
-    if (!engine) return;
-    try {
-      await engine.unload();  // free the GPU buffers before loading a smaller model
-    } catch (e) {
-      /* engine already dead — nothing to release */
+    if (engine) {
+      try {
+        await engine.unload();  // free the GPU buffers before loading another model
+      } catch (e) {
+        /* engine already dead — nothing to release */
+      }
+    }
+    if (worker) {
+      worker.terminate();  // a worker whose device was lost never recovers
+      worker = null;
     }
     engine = null;
     browserModelUsed = null;
@@ -850,13 +872,23 @@
       const [id, label] = MODEL_CHAIN[i];
       try {
         if (!engine) {
-          engine = await webllm.CreateMLCEngine(id, {
+          const opts = {
             initProgressCallback: (p) => {
               evalBtn.textContent =
                 "baixando " + label + " para o seu navegador… " +
                 Math.round(p.progress * 100) + "% (só na primeira vez)";
             },
-          });
+          };
+          try {
+            worker = makeWorker();
+            engine = await webllm.CreateWebWorkerMLCEngine(worker, id, opts);
+          } catch (workerErr) {
+            // no module workers (or blob URLs blocked) — main thread is the
+            // fallback, not the default
+            console.warn("[webllm] worker indisponível, usando main thread:", workerErr);
+            if (worker) { worker.terminate(); worker = null; }
+            engine = await webllm.CreateMLCEngine(id, opts);
+          }
           browserModelUsed = label;
         }
         evalBtn.textContent = "gerando no seu navegador (" + label + ")…";
