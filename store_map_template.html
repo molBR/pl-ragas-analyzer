@@ -647,7 +647,7 @@
 
   fetch("ping")
     .then((r) => { if (!r.ok) throw 0; return r.json(); })
-    .then((d) => applyToptier(!!d.toptier))
+    .then((d) => { serverFallback = !!d.fallback; applyToptier(!!d.toptier); })
     .catch(() => {
       askIn.disabled = true;
       askBtn.disabled = true;
@@ -705,9 +705,11 @@
   const MODE_LABELS = {
     anthropic: "Claude API",
     ollama: "Ollama (servidor)",
+    "ollama-fallback": "Ollama do servidor (seu aparelho não aguentou)",
     browser: "seu navegador (WebGPU)",
   };
   let genMode = "ollama";
+  let serverFallback = false;  // set from /ping: server rescues exhausted devices
   const modeChips = [...document.querySelectorAll(".chip.mode")];
   modeChips.forEach((c) => {
     c.onclick = () => {
@@ -814,13 +816,18 @@
         evalBtn.textContent = label + " falhou — tentando um modelo menor…";
       }
     }
-    throw new Error(
+    // every browser model failed — hand the job to the server's local Ollama,
+    // the only case where the server generates without LLM_TOPTIER
+    const err = new Error(
       "o seu aparelho não conseguiu rodar nenhum modelo local (tentados: " +
       failures.join(", ") + "). " +
       (isMobile
         ? "Celulares têm limites apertados de GPU — abra o site no computador."
         : "Libere espaço em disco, saia do modo anônimo ou use Chrome/Edge atualizado.")
     );
+    err.exhausted = true;
+    err.tried = failures;
+    throw err;
   }
 
   // ---- generate + Ragas evaluation ----
@@ -843,10 +850,20 @@
     evalOut.innerHTML = "";
     try {
       const body = { question: text, dict: useDict, id: asked && asked.id, mode: genMode };
+      let rescued = false;
       if (genMode === "browser") {
-        body.answer = await browserGenerate(text);  // generated on visitor's GPU
-        evalBtn.textContent = "avaliando com Ragas no servidor…";
+        try {
+          body.answer = await browserGenerate(text);  // generated on visitor's GPU
+        } catch (e) {
+          if (!e.exhausted || !serverFallback) throw e;
+          // no browser model ran here — let the server's Ollama generate instead
+          rescued = true;
+          body.mode = "ollama-fallback";
+          delete body.answer;
+          evalBtn.textContent = "seu aparelho não aguentou — gerando no servidor (pode demorar)…";
+        }
       }
+      if (!rescued) evalBtn.textContent = "avaliando com Ragas no servidor…";
       const r = await fetch("answer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -854,12 +871,13 @@
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || r.status);
+      const usedMode = d.mode || genMode;  // server reports what actually generated
       evalOut.innerHTML =
         `<div class="answer">${esc(d.answer)}</div>` +
         metricRow("faithfulness", d.scores.faithfulness) +
         metricRow("answer relevancy", d.scores.answer_relevancy) +
-        `<div class="judge">gerador: ${MODE_LABELS[genMode] || genMode}` +
-        `${genMode === "browser" && browserModelUsed ? " · " + esc(browserModelUsed) : ""}` +
+        `<div class="judge">gerador: ${esc(MODE_LABELS[usedMode] || usedMode)}` +
+        `${usedMode === "browser" && browserModelUsed ? " · " + esc(browserModelUsed) : ""}` +
         ` · juiz: <span class="mono">${esc(d.judge)}</span> · contexto k=4 acima · ` +
         `métricas sem referência</div>`;
     } catch (e) {

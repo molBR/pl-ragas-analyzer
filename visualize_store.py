@@ -196,6 +196,10 @@ def serve(
     # — zero generation cost on the server.
     toptier = os.getenv("LLM_TOPTIER", "").strip().lower() == "true"
     allowed_modes = ("anthropic", "ollama", "browser") if toptier else ("browser",)
+    # last-resort rescue: a device whose GPU can't run ANY of the browser models
+    # (every model in the chain failed) may ask the server's local Ollama to
+    # generate. Costs CPU, never API credits. Set OLLAMA_FALLBACK=false to refuse.
+    ollama_fallback = os.getenv("OLLAMA_FALLBACK", "true").strip().lower() != "false"
 
     # question log: one JSON record per question, enriched in place when the
     # answer/eval arrives (data/questions.json, newest served first by /history)
@@ -275,7 +279,9 @@ def serve(
             if self.path in ("/", "/index.html"):
                 self._send(200, html, "text/html; charset=utf-8")
             elif self.path == "/ping":
-                self._json(200, {"ok": True, "toptier": toptier})
+                self._json(
+                    200, {"ok": True, "toptier": toptier, "fallback": ollama_fallback}
+                )
             elif self.path == "/history":
                 with log_lock:
                     log = _read_log()
@@ -336,12 +342,18 @@ def serve(
                     contexts = [texts[i] for i, _ in top[:TOP_K]]
                     # closed list: "mode" is logged and rendered in the history UI,
                     # so a free-form string would be stored XSS; and server-side
-                    # generation only exists when LLM_TOPTIER=true
+                    # generation only exists when LLM_TOPTIER=true (except the
+                    # ollama-fallback rescue, see below)
                     mode = payload.get("mode") or "browser"
-                    if mode not in ("anthropic", "ollama", "browser"):
-                        self._json(400, {"error": "mode inválido: anthropic, ollama ou browser"})
+                    if mode not in ("anthropic", "ollama", "ollama-fallback", "browser"):
+                        self._json(400, {"error": "mode inválido"})
                         return
-                    if mode not in allowed_modes:
+                    if mode == "ollama-fallback":
+                        # the page reached this only after every browser model failed
+                        if not ollama_fallback:
+                            self._json(403, {"error": "fallback no servidor desabilitado"})
+                            return
+                    elif mode not in allowed_modes:
                         self._json(
                             403,
                             {"error": "servidor em modo browser-only (defina LLM_TOPTIER=true "
@@ -356,8 +368,9 @@ def serve(
                             self._json(400, {"error": "modo browser requer 'answer'"})
                             return
                     else:
+                        provider = "ollama" if mode == "ollama-fallback" else mode
                         print(f"gerando ({mode}) + avaliando: {question[:60]}...")
-                        answer = generate(question, contexts, provider=mode)
+                        answer = generate(question, contexts, provider=provider)
                     scores = asyncio.run(score(question, answer, contexts))
                     result = {
                         "answer": answer,
