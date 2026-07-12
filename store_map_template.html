@@ -743,17 +743,35 @@
   const isMobile =
     (navigator.userAgentData && navigator.userAgentData.mobile) ||
     /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const MODEL_CHAIN = isMobile
-    ? [
-        ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B (~350MB)"],
-        ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M (~250MB)"],
-        ["SmolLM2-135M-Instruct-q4f16_1-MLC", "SmolLM2 135M (~100MB)"],
-      ]
-    : [
-        ["Qwen2.5-1.5B-Instruct-q4f16_1-MLC", "Qwen2.5 1.5B (~1GB)"],
-        ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B (~350MB)"],
-        ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M (~250MB)"],
-      ];
+
+  // q4f16 weights need the WebGPU "shader-f16" feature, which many Android GPU
+  // drivers don't expose — the model then dies creating buffers (mapAsync /
+  // "buffer was unmapped") even on a flagship phone. Without f16 we must use the
+  // q4f32 builds, so the quantization is picked from the adapter's real features.
+  let MODEL_CHAIN = [];
+  async function buildModelChain() {
+    let f16 = false;
+    try {
+      const adapter = await navigator.gpu.requestAdapter();
+      f16 = !!(adapter && adapter.features && adapter.features.has("shader-f16"));
+    } catch (e) {
+      f16 = false;
+    }
+    const q = f16 ? "q4f16_1" : "q4f32_1";
+    const tag = f16 ? "" : " f32";
+    MODEL_CHAIN = isMobile
+      ? [
+          [`Qwen2.5-0.5B-Instruct-${q}-MLC`, `Qwen2.5 0.5B${tag}`],
+          [`SmolLM2-360M-Instruct-${q}-MLC`, `SmolLM2 360M${tag}`],
+          [`SmolLM2-135M-Instruct-${q}-MLC`, `SmolLM2 135M${tag}`],
+        ]
+      : [
+          [`Qwen2.5-1.5B-Instruct-${q}-MLC`, `Qwen2.5 1.5B${tag}`],
+          [`Qwen2.5-0.5B-Instruct-${q}-MLC`, `Qwen2.5 0.5B${tag}`],
+          [`SmolLM2-360M-Instruct-${q}-MLC`, `SmolLM2 360M${tag}`],
+        ];
+    return f16;
+  }
   let browserModelUsed = null;
   const SYSTEM_PT =
     "Você é um assistente que responde perguntas sobre projetos de lei (PLs) " +
@@ -779,6 +797,7 @@
 
   async function browserGenerate(text) {
     const webllm = await import("https://esm.run/@mlc-ai/web-llm");
+    if (!MODEL_CHAIN.length) await buildModelChain();
     const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
     const messages = [
       { role: "system", content: SYSTEM_PT },
@@ -811,6 +830,7 @@
         });
         return out.choices[0].message.content;
       } catch (e) {
+        console.warn("[webllm] " + label + " falhou:", e);  // real GPU error, for diagnosis
         failures.push(label);
         await disposeEngine();
         evalBtn.textContent = label + " falhou — tentando um modelo menor…";
@@ -869,7 +889,20 @@
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      const d = await r.json();
+      // a slow server-side generation trips the reverse proxy, which replies with
+      // an HTML error page — parsing it as JSON would hide the real cause
+      const raw = await r.text();
+      let d;
+      try {
+        d = JSON.parse(raw);
+      } catch (parseErr) {
+        throw new Error(
+          r.status === 504 || /gateway|timeout/i.test(raw)
+            ? "o servidor demorou demais e o proxy cortou a conexão (gerar no servidor " +
+              "leva minutos). Aumente o proxy_read_timeout do nginx."
+            : "resposta inválida do servidor (HTTP " + r.status + ")"
+        );
+      }
       if (!r.ok) throw new Error(d.error || r.status);
       const usedMode = d.mode || genMode;  // server reports what actually generated
       evalOut.innerHTML =
