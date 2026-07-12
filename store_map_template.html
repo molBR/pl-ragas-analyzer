@@ -735,14 +735,24 @@
   }
 
   // ---- in-browser generation (WebLLM via WebGPU, visitor's own hardware) ----
-  // phones have a much smaller storage quota and tighter GPU buffer limits, so
-  // the 1.5B model fails there at cache.add() — serve them a ~350MB model instead
+  // phones cap storage quota and GPU buffers well below desktop: the model is
+  // tried from the biggest that fits down to a last-resort tiny one, because a
+  // device that OOMs mid-load throws (cache.add / mapAsync) rather than degrading
   const isMobile =
     (navigator.userAgentData && navigator.userAgentData.mobile) ||
     /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-  const BROWSER_MODEL = isMobile
-    ? "Qwen2.5-0.5B-Instruct-q4f16_1-MLC"
-    : "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
+  const MODEL_CHAIN = isMobile
+    ? [
+        ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B (~350MB)"],
+        ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M (~250MB)"],
+        ["SmolLM2-135M-Instruct-q4f16_1-MLC", "SmolLM2 135M (~100MB)"],
+      ]
+    : [
+        ["Qwen2.5-1.5B-Instruct-q4f16_1-MLC", "Qwen2.5 1.5B (~1GB)"],
+        ["Qwen2.5-0.5B-Instruct-q4f16_1-MLC", "Qwen2.5 0.5B (~350MB)"],
+        ["SmolLM2-360M-Instruct-q4f16_1-MLC", "SmolLM2 360M (~250MB)"],
+      ];
+  let browserModelUsed = null;
   const SYSTEM_PT =
     "Você é um assistente que responde perguntas sobre projetos de lei (PLs) " +
     "recentes da Câmara dos Deputados. Responda APENAS com base nos trechos de " +
@@ -757,26 +767,32 @@
   async function browserGenerate(text) {
     if (!engine) {
       const webllm = await import("https://esm.run/@mlc-ai/web-llm");
-      try {
-        engine = await webllm.CreateMLCEngine(BROWSER_MODEL, {
-          initProgressCallback: (p) => {
-            evalBtn.textContent =
-              "baixando modelo para o seu navegador… " + Math.round(p.progress * 100) +
-              "% (só na primeira vez)";
-          },
-        });
-      } catch (e) {
-        const msg = String(e && e.message);
-        if (/cache|quota|storage|network/i.test(msg)) {
-          throw new Error(
-            isMobile
-              ? "seu celular não tem espaço/suporte para baixar o modelo (o navegador limita o " +
-                "armazenamento). Abra o site no computador para gerar respostas localmente."
-              : "o navegador não conseguiu guardar o modelo (espaço em disco ou janela anônima). " +
-                "Libere espaço, saia do modo anônimo e tente de novo."
-          );
+      const failures = [];
+      for (const [id, label] of MODEL_CHAIN) {
+        try {
+          engine = await webllm.CreateMLCEngine(id, {
+            initProgressCallback: (p) => {
+              evalBtn.textContent =
+                "baixando " + label + " para o seu navegador… " +
+                Math.round(p.progress * 100) + "% (só na primeira vez)";
+            },
+          });
+          browserModelUsed = label;
+          break;
+        } catch (e) {
+          failures.push(label);
+          engine = null;
+          evalBtn.textContent = label + " não coube — tentando um modelo menor…";
         }
-        throw e;
+      }
+      if (!engine) {
+        throw new Error(
+          "o seu aparelho não conseguiu rodar nenhum modelo local (tentados: " +
+          failures.join(", ") + "). " +
+          (isMobile
+            ? "Celulares têm limites de GPU/armazenamento apertados — abra o site no computador."
+            : "Libere espaço em disco, saia do modo anônimo ou use Chrome/Edge atualizado.")
+        );
       }
     }
     const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
@@ -827,8 +843,10 @@
         `<div class="answer">${esc(d.answer)}</div>` +
         metricRow("faithfulness", d.scores.faithfulness) +
         metricRow("answer relevancy", d.scores.answer_relevancy) +
-        `<div class="judge">gerador: ${MODE_LABELS[genMode] || genMode} · juiz: ` +
-        `<span class="mono">${d.judge}</span> · contexto k=4 acima · métricas sem referência</div>`;
+        `<div class="judge">gerador: ${MODE_LABELS[genMode] || genMode}` +
+        `${genMode === "browser" && browserModelUsed ? " · " + esc(browserModelUsed) : ""}` +
+        ` · juiz: <span class="mono">${esc(d.judge)}</span> · contexto k=4 acima · ` +
+        `métricas sem referência</div>`;
     } catch (e) {
       evalOut.innerHTML = `<div class="err">falhou: ${esc(String(e.message))}</div>`;
       evalBtn.disabled = false;
