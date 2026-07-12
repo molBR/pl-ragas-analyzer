@@ -764,12 +764,34 @@
   const docText = (p) =>
     `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nData de apresentação: ${p.data}\nSituação atual: ${p.situacao}`;
 
+  async function disposeEngine() {
+    if (!engine) return;
+    try {
+      await engine.unload();  // free the GPU buffers before loading a smaller model
+    } catch (e) {
+      /* engine already dead — nothing to release */
+    }
+    engine = null;
+    browserModelUsed = null;
+  }
+
   async function browserGenerate(text) {
-    if (!engine) {
-      const webllm = await import("https://esm.run/@mlc-ai/web-llm");
-      const failures = [];
-      for (const [id, label] of MODEL_CHAIN) {
-        try {
+    const webllm = await import("https://esm.run/@mlc-ai/web-llm");
+    const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
+    const messages = [
+      { role: "system", content: SYSTEM_PT },
+      { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: " + text },
+    ];
+
+    // a phone can OOM either while LOADING (cache.add) or while GENERATING
+    // (mapAsync: "buffer was unmapped") — so load and generation share one try,
+    // and any failure drops down to the next smaller model
+    const start = engine ? MODEL_CHAIN.findIndex(([, l]) => l === browserModelUsed) : 0;
+    const failures = [];
+    for (let i = Math.max(start, 0); i < MODEL_CHAIN.length; i++) {
+      const [id, label] = MODEL_CHAIN[i];
+      try {
+        if (!engine) {
           engine = await webllm.CreateMLCEngine(id, {
             initProgressCallback: (p) => {
               evalBtn.textContent =
@@ -778,34 +800,27 @@
             },
           });
           browserModelUsed = label;
-          break;
-        } catch (e) {
-          failures.push(label);
-          engine = null;
-          evalBtn.textContent = label + " não coube — tentando um modelo menor…";
         }
-      }
-      if (!engine) {
-        throw new Error(
-          "o seu aparelho não conseguiu rodar nenhum modelo local (tentados: " +
-          failures.join(", ") + "). " +
-          (isMobile
-            ? "Celulares têm limites de GPU/armazenamento apertados — abra o site no computador."
-            : "Libere espaço em disco, saia do modo anônimo ou use Chrome/Edge atualizado.")
-        );
+        evalBtn.textContent = "gerando no seu navegador (" + label + ")…";
+        const out = await engine.chat.completions.create({
+          messages,
+          temperature: 0.2,
+          max_tokens: 512,
+        });
+        return out.choices[0].message.content;
+      } catch (e) {
+        failures.push(label);
+        await disposeEngine();
+        evalBtn.textContent = label + " falhou — tentando um modelo menor…";
       }
     }
-    const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
-    evalBtn.textContent = "gerando no seu navegador (WebGPU)…";
-    const out = await engine.chat.completions.create({
-      messages: [
-        { role: "system", content: SYSTEM_PT },
-        { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: " + text },
-      ],
-      temperature: 0.2,
-      max_tokens: 512,
-    });
-    return out.choices[0].message.content;
+    throw new Error(
+      "o seu aparelho não conseguiu rodar nenhum modelo local (tentados: " +
+      failures.join(", ") + "). " +
+      (isMobile
+        ? "Celulares têm limites apertados de GPU — abra o site no computador."
+        : "Libere espaço em disco, saia do modo anônimo ou use Chrome/Edge atualizado.")
+    );
   }
 
   // ---- generate + Ragas evaluation ----
