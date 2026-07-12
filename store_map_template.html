@@ -857,6 +857,11 @@
         failures.push(label + " → " + detail);  // surfaced on the page: phones have no devtools
         await disposeEngine();
         evalBtn.textContent = label + " falhou — tentando um modelo menor…";
+        // the button text is overwritten within seconds, so keep a running log
+        // on the page — on a phone that is the only place the user can read it
+        evalOut.innerHTML =
+          `<div class="diag"><b>tentando modelos no seu navegador…</b>\n` +
+          failures.map((f) => "• " + esc(f)).join("\n") + `</div>`;
       }
     }
     // every browser model failed — hand the job to the server's local Ollama,
@@ -899,17 +904,18 @@
     evalBtn.disabled = true;
     evalBtn.textContent = "gerando resposta e avaliando… (pode levar ~1 min)";
     evalOut.innerHTML = "";
+    let diag = "";  // outside the try: a later server error must not swallow it
     try {
       const body = { question: text, dict: useDict, id: asked && asked.id, mode: genMode };
       let rescued = false;
-      let diag = "";
       if (genMode === "browser") {
         try {
           body.answer = await browserGenerate(text);  // generated on visitor's GPU
         } catch (e) {
           if (!e.exhausted) throw e;
           diag = gpuDiagnostics(e.tried);
-          if (!serverFallback) throw Object.assign(e, { diag });
+          evalOut.innerHTML = diag;  // show it now, not after the slow server call
+          if (!serverFallback) throw e;
           // no browser model ran here — let the server's Ollama generate instead
           rescued = true;
           body.mode = "ollama-fallback";
@@ -950,7 +956,7 @@
         diag;  // if the browser failed and the server rescued, show why
     } catch (e) {
       evalOut.innerHTML =
-        `<div class="err">falhou: ${esc(String(e.message))}</div>` + (e.diag || "");
+        `<div class="err">falhou: ${esc(String(e.message))}</div>` + diag;
       evalBtn.disabled = false;
     }
     evalBtn.textContent = EVAL_LABEL;
