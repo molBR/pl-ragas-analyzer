@@ -645,12 +645,15 @@
     if (asked) askQuestion();  // re-run the last question under the new setting
   };
 
-  fetch("ping").then((r) => { if (!r.ok) throw 0; }).catch(() => {
-    askIn.disabled = true;
-    askBtn.disabled = true;
-    dictBtn.disabled = true;
-    askIn.placeholder = "perguntas ao vivo: rode `python visualize_store.py --serve` e abra localhost:8765";
-  });
+  fetch("ping")
+    .then((r) => { if (!r.ok) throw 0; return r.json(); })
+    .then((d) => applyToptier(!!d.toptier))
+    .catch(() => {
+      askIn.disabled = true;
+      askBtn.disabled = true;
+      dictBtn.disabled = true;
+      askIn.placeholder = "perguntas ao vivo: rode `python visualize_store.py --serve` e abra localhost:8765";
+    });
 
   async function askQuestion() {
     const text = askIn.value.trim();
@@ -716,6 +719,19 @@
   if (!navigator.gpu) {
     browserChip.disabled = true;
     browserChip.title = "este navegador não expõe WebGPU (use Chrome/Edge/Safari recentes)";
+  }
+
+  function applyToptier(toptier) {
+    if (toptier) return;  // servidor liberou os 3 modos; mantém a seleção padrão
+    genMode = "browser";
+    modeChips.forEach((c) => {
+      const isBrowser = c.dataset.mode === "browser";
+      c.setAttribute("aria-pressed", String(isBrowser));
+      if (!isBrowser) {
+        c.disabled = true;
+        c.title = "desabilitado no servidor (LLM_TOPTIER não está true)";
+      }
+    });
   }
 
   // ---- in-browser generation (WebLLM via WebGPU, visitor's own hardware) ----
@@ -834,7 +850,7 @@
             ${q.expanded ? `<div class="h-exp">embedada como: “${esc(q.expanded)}”</div>` : ""}
             <div class="h-pls mono">${plsLine}</div>
             ${q.answer ? `<div class="h-a">${esc(q.answer)}</div>
-              <div class="h-s mono">faithfulness ${fmt(s.faithfulness)} · answer relevancy ${fmt(s.answer_relevancy)} · juiz ${q.judge || "?"}${q.mode ? " · modo " + q.mode : ""}</div>`
+              <div class="h-s mono">faithfulness ${fmt(s.faithfulness)} · answer relevancy ${fmt(s.answer_relevancy)} · juiz ${esc(q.judge || "?")}${q.mode ? " · modo " + esc(q.mode) : ""}</div>`
               : `<div class="h-s">sem resposta gerada</div>`}
           </div>`;
         }).join("");

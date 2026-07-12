@@ -14,6 +14,7 @@ click-to-pin, search and a cluster legend. Re-run after a sync to refresh.
 import argparse
 import http.server
 import json
+import os
 import pathlib
 import re
 from collections import Counter
@@ -190,6 +191,12 @@ def serve(
     html = OUT.read_bytes()
     _judge = []  # lazily built, reused across requests
 
+    # LLM_TOPTIER=true frees the server-side generation modes (anthropic/ollama).
+    # Default is browser-only: the visitor's GPU generates, the server only judges
+    # — zero generation cost on the server.
+    toptier = os.getenv("LLM_TOPTIER", "").strip().lower() == "true"
+    allowed_modes = ("anthropic", "ollama", "browser") if toptier else ("browser",)
+
     # question log: one JSON record per question, enriched in place when the
     # answer/eval arrives (data/questions.json, newest served first by /history)
     log_path = DATA / "questions.json"
@@ -268,7 +275,7 @@ def serve(
             if self.path in ("/", "/index.html"):
                 self._send(200, html, "text/html; charset=utf-8")
             elif self.path == "/ping":
-                self._send(200, b"ok", "text/plain")
+                self._json(200, {"ok": True, "toptier": toptier})
             elif self.path == "/history":
                 with log_lock:
                     log = _read_log()
@@ -322,24 +329,35 @@ def serve(
 
             elif self.path == "/answer":
                 try:
-                    from rag import LLM_PROVIDER, TOP_K, generate
+                    from rag import TOP_K, generate
                     from run_eval import JUDGE_MODEL
 
                     _, top = top_k(q_text)
                     contexts = [texts[i] for i, _ in top[:TOP_K]]
-                    # three generation modes: "anthropic" (Claude API), "ollama"
-                    # (server-side local model), "browser" (client generated the
-                    # answer with WebGPU and sends it here just for Ragas scoring)
-                    mode = payload.get("mode") or LLM_PROVIDER
+                    # closed list: "mode" is logged and rendered in the history UI,
+                    # so a free-form string would be stored XSS; and server-side
+                    # generation only exists when LLM_TOPTIER=true
+                    mode = payload.get("mode") or "browser"
+                    if mode not in ("anthropic", "ollama", "browser"):
+                        self._json(400, {"error": "mode inválido: anthropic, ollama ou browser"})
+                        return
+                    if mode not in allowed_modes:
+                        self._json(
+                            403,
+                            {"error": "servidor em modo browser-only (defina LLM_TOPTIER=true "
+                                      "para liberar geração no servidor)"},
+                        )
+                        return
                     if mode == "browser":
+                        # the visitor's GPU generated the answer (WebLLM/WebGPU);
+                        # the server only runs the Ragas judge over it
                         answer = str(payload.get("answer", "")).strip()
                         if not answer:
                             self._json(400, {"error": "modo browser requer 'answer'"})
                             return
                     else:
-                        provider = mode if mode in ("anthropic", "ollama") else None
                         print(f"gerando ({mode}) + avaliando: {question[:60]}...")
-                        answer = generate(question, contexts, provider=provider)
+                        answer = generate(question, contexts, provider=mode)
                     scores = asyncio.run(score(question, answer, contexts))
                     result = {
                         "answer": answer,

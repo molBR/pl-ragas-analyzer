@@ -32,7 +32,8 @@ A study of **RAG evaluation with Ragas**, not of RAG itself. The pipeline is del
 #   them newest-first with selected PLs, answer and scores ("Histórico" button in the UI).
 #   /answer takes "mode": "anthropic" | "ollama" | "browser" — browser mode means the
 #   visitor's own GPU generated the answer (WebLLM/WebGPU in the page) and the server
-#   only judges it with Ragas; the other two pick the generator per request
+#   only judges it with Ragas. Server-side generation (anthropic/ollama) only exists
+#   when LLM_TOPTIER=true; default is browser-only (server never spends on generation)
 
 # Evaluation (16 questions × 6 metrics; costs ~US$1-2 per run with the Claude judge)
 .venv/bin/python run_eval.py --out baseline
