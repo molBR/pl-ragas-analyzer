@@ -1,0 +1,152 @@
+<!doctype html>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Repro: WebLLM no seu aparelho</title>
+<style>
+  body {
+    font: 14px/1.5 system-ui, sans-serif;
+    margin: 0; padding: 16px;
+    background: #fcfcfb; color: #0b0b0b;
+  }
+  @media (prefers-color-scheme: dark) {
+    body { background: #1a1a19; color: #fff; }
+    button { background: #2c2c2a; color: #fff; border-color: #444 !important; }
+    pre { background: #0d0d0d !important; border-color: #2c2c2a !important; }
+  }
+  h1 { font-size: 16px; margin: 0 0 4px; }
+  p { color: #666; margin: 0 0 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  button {
+    padding: 10px 12px; font: inherit; cursor: pointer;
+    border: 1px solid #ccc; border-radius: 8px; background: #fff;
+  }
+  button:disabled { opacity: .5; }
+  label { display: block; margin: 10px 0 4px; font-weight: 600; }
+  select { padding: 8px; font: inherit; width: 100%; max-width: 420px; }
+  pre {
+    background: #f4f4f2; border: 1px solid #e1e0d9; border-radius: 8px;
+    padding: 10px; white-space: pre-wrap; word-break: break-word;
+    font-size: 12px; min-height: 120px;
+  }
+</style>
+
+<h1>Reprodução isolada — WebLLM neste aparelho</h1>
+<p>Cada botão muda <b>uma variável</b>. Rode um por vez e anote qual passa.</p>
+
+<label for="model">Modelo</label>
+<select id="model">
+  <option value="Llama-3.2-1B-Instruct-q4f32_1-MLC">Llama-3.2-1B q4f32 (funcionou na demo oficial)</option>
+  <option value="Qwen2.5-0.5B-Instruct-q4f32_1-MLC">Qwen2.5-0.5B q4f32</option>
+  <option value="Llama-3.2-1B-Instruct-q4f16_1-MLC">Llama-3.2-1B q4f16</option>
+  <option value="SmolLM2-360M-Instruct-q4f32_1-MLC">SmolLM2-360M q4f32</option>
+</select>
+
+<label>Testes</label>
+<div class="row">
+  <button data-test="main-latest">A · main thread · versão latest</button>
+  <button data-test="worker-latest">B · web worker · versão latest</button>
+  <button data-test="main-pinned">C · main thread · versão 0.2.79</button>
+  <button data-test="worker-pinned">D · web worker · versão 0.2.79</button>
+</div>
+<div class="row">
+  <button data-test="gpu">E · só inspecionar a GPU (não baixa nada)</button>
+  <button id="clear">limpar log</button>
+</div>
+
+<pre id="log">pronto.</pre>
+
+<script type="module">
+  const LATEST = "https://esm.run/@mlc-ai/web-llm";
+  const PINNED = "https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.79/+esm";
+
+  const logEl = document.getElementById("log");
+  const modelSel = document.getElementById("model");
+  const buttons = [...document.querySelectorAll("button[data-test]")];
+  const log = (s) => {
+    logEl.textContent += "\n" + s;
+    logEl.scrollTop = logEl.scrollHeight;
+  };
+  document.getElementById("clear").onclick = () => (logEl.textContent = "limpo.");
+
+  function makeWorker(url) {
+    const src =
+      `import { WebWorkerMLCEngineHandler } from "${url}";\n` +
+      "const h = new WebWorkerMLCEngineHandler();\n" +
+      "self.onmessage = (m) => h.onmessage(m);\n";
+    const blobUrl = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+    return new Worker(blobUrl, { type: "module" });
+  }
+
+  async function inspectGpu() {
+    if (!navigator.gpu) return log("✗ WebGPU AUSENTE neste navegador");
+    const a = await navigator.gpu.requestAdapter();
+    log("✓ WebGPU presente");
+    log("  vendor: " + JSON.stringify(a.info || {}));
+    log("  shader-f16: " + a.features.has("shader-f16"));
+    log("  features: " + [...a.features].join(", "));
+    log("  maxBufferSize: " + Math.round(a.limits.maxBufferSize / 1048576) + "MB");
+    log("  maxStorageBufferBindingSize: " +
+        Math.round(a.limits.maxStorageBufferBindingSize / 1048576) + "MB");
+    // does a plain WebGPU device even survive a trivial buffer map?
+    try {
+      const dev = await a.requestDevice();
+      const buf = dev.createBuffer({ size: 256, usage: GPUBufferUsage.MAP_WRITE | GPUBufferUsage.COPY_SRC });
+      await buf.mapAsync(GPUMapMode.WRITE);
+      buf.unmap();
+      log("✓ mapAsync trivial funcionou (a GPU em si está OK)");
+    } catch (e) {
+      log("✗ mapAsync trivial FALHOU: " + e.message);
+    }
+  }
+
+  async function runTest(kind) {
+    const model = modelSel.value;
+    const url = kind.endsWith("pinned") ? PINNED : LATEST;
+    const useWorker = kind.startsWith("worker");
+    log(`\n=== ${kind} · ${model} ===`);
+    log("importando " + url);
+    let engine = null, worker = null;
+    try {
+      const webllm = await import(/* @vite-ignore */ url);
+      const opts = {
+        initProgressCallback: (p) => {
+          const pct = Math.round(p.progress * 100);
+          if (pct % 10 === 0) log("  carregando… " + pct + "%");
+        },
+      };
+      const t0 = performance.now();
+      if (useWorker) {
+        worker = makeWorker(url);
+        engine = await webllm.CreateWebWorkerMLCEngine(worker, model, opts);
+      } else {
+        engine = await webllm.CreateMLCEngine(model, opts);
+      }
+      log(`✓ modelo CARREGOU em ${((performance.now() - t0) / 1000).toFixed(1)}s`);
+      log("gerando…");
+      const out = await engine.chat.completions.create({
+        messages: [{ role: "user", content: "Diga apenas: funcionou." }],
+        max_tokens: 20,
+      });
+      log("✓ GEROU: " + out.choices[0].message.content.trim());
+      log("RESULTADO: ✅ ESTE MODO FUNCIONA");
+    } catch (e) {
+      log("✗ FALHOU: " + (e && e.message ? e.message : String(e)));
+      log("RESULTADO: ❌ este modo quebra");
+    } finally {
+      try { if (engine) await engine.unload(); } catch (e) {}
+      if (worker) worker.terminate();
+    }
+  }
+
+  buttons.forEach((b) => {
+    b.onclick = async () => {
+      buttons.forEach((x) => (x.disabled = true));
+      try {
+        if (b.dataset.test === "gpu") await inspectGpu();
+        else await runTest(b.dataset.test);
+      } finally {
+        buttons.forEach((x) => (x.disabled = false));
+      }
+    };
+  });
+</script>

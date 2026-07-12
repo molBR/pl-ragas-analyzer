@@ -29,7 +29,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY rag.py run_eval.py sync_corpus.py fetch_corpus.py ollama_embeddings.py \
-     visualize_store.py store_map_template.html ./
+     visualize_store.py store_map_template.html test_webllm.html ./
 COPY experiments/ experiments/
 COPY docker-entrypoint.sh /usr/local/bin/
 RUN chmod +x /usr/local/bin/docker-entrypoint.sh
