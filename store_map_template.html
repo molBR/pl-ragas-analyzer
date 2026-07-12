@@ -457,10 +457,18 @@
 
   function resize() {
     const r = canvas.getBoundingClientRect();
-    W = r.width; H = r.height;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = W * dpr;
-    canvas.height = H * dpr;
+    const w = Math.round(r.width * dpr), h = Math.round(r.height * dpr);
+    // assigning canvas.width/height reallocates the canvas' GPU surface, so only
+    // do it when the size actually changed: the ResizeObserver fires on layout
+    // churn (a button label growing, the panel opening) and this used to throw
+    // away and rebuild the surface each time — GPU memory churn that can land in
+    // the middle of WebLLM's weight upload
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    W = r.width; H = r.height;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     draw();
   }
@@ -1064,35 +1072,69 @@
   // /test passes every variant on devices where this page fails, so the next thing
   // to bisect is whether the fault is this page's environment or the chain code
   // wrapped around WebLLM. This runs neither: just load + generate, and report.
-  if (/[?&]selftest=1/.test(location.search)) {
+  const selftest = (location.search.match(/[?&]selftest=(\d)/) || [])[1];
+  if (selftest) {
+    const MODEL = "Llama-3.2-1B-Instruct-q4f32_1-MLC";
     const box = document.createElement("pre");
     box.style.cssText =
       "position:fixed;inset:auto 8px 8px 8px;z-index:99;max-height:45vh;overflow:auto;" +
       "background:var(--surface);color:var(--ink);border:1px solid var(--hairline);" +
       "border-radius:8px;padding:10px;font-size:12px;white-space:pre-wrap;margin:0";
-    box.textContent = "selftest: WebLLM cru, dentro da página do mapa";
-    document.body.appendChild(box);
     const say = (s) => { box.textContent += "\n" + s; box.scrollTop = box.scrollHeight; };
+    const LEVELS = {
+      1: "WebLLM cru (passou)",
+      2: "+ requestAdapter() antes, como buildModelChain faz",
+      3: "+ progresso escrevendo no DOM a cada tick (como a cadeia faz)",
+      4: "+ engine dentro de Web Worker (como a cadeia faz)",
+      5: "= browserGenerate() real, a cadeia inteira",
+    };
+    box.textContent = "selftest nível " + selftest + ": " + (LEVELS[selftest] || "?");
+    document.body.appendChild(box);
+
     (async () => {
       try {
+        const n = Number(selftest);
+        if (n === 5) {
+          asked = asked || { top: pts.slice(0, 4).map((p, i) => [i, 0.5]) };
+          say("chamando browserGenerate() — cadeia completa…");
+          const out = await browserGenerate("Existe algum PL sobre apostas?");
+          say("✓ GEROU: " + out.slice(0, 80));
+          say("RESULTADO: ✅ a cadeia funciona");
+          return;
+        }
         const webllm = await import("https://esm.run/@mlc-ai/web-llm");
-        say("módulo importado; carregando Llama-3.2-1B q4f32 (main thread)…");
-        const eng = await webllm.CreateMLCEngine("Llama-3.2-1B-Instruct-q4f32_1-MLC", {
+        if (n >= 2) {
+          const a = await navigator.gpu.requestAdapter();  // nunca liberado, como no código real
+          say("adaptador obtido (f16=" + a.features.has("shader-f16") + ") e mantido vivo");
+        }
+        const opts = {
           initProgressCallback: (p) => {
+            if (n >= 3) {
+              // escrita no DOM a cada tick, como a cadeia faz com o botão
+              evalBtn.textContent = "baixando… " + Math.round(p.progress * 100) + "%";
+            }
             const pct = Math.round(p.progress * 100);
             if (pct % 20 === 0) say("  " + pct + "%");
           },
-        });
+        };
+        let eng;
+        if (n >= 4) {
+          say("criando engine na Web Worker…");
+          eng = await webllm.CreateWebWorkerMLCEngine(makeWorker(), MODEL, opts);
+        } else {
+          say("criando engine na thread principal…");
+          eng = await webllm.CreateMLCEngine(MODEL, opts);
+        }
         say("✓ carregou. gerando…");
         const out = await eng.chat.completions.create({
           messages: [{ role: "user", content: "Diga apenas: funcionou." }],
           max_tokens: 20,
         });
         say("✓ GEROU: " + out.choices[0].message.content.trim());
-        say("RESULTADO: o ambiente da página está OK → o bug está no meu código da cadeia");
+        say("RESULTADO: ✅ nível " + n + " funciona — o culpado está num nível acima");
       } catch (e) {
         say("✗ FALHOU: " + (e && e.message ? e.message : String(e)));
-        say("RESULTADO: a página do mapa quebra o WebLLM → é o ambiente, não a cadeia");
+        say("RESULTADO: ❌ o culpado é o que este nível acrescentou");
       }
     })();
   }
