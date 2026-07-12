@@ -276,18 +276,19 @@ def serve(
             self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json")
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
+            path = self.path.split("?", 1)[0]  # query string is not part of the route
+            if path in ("/", "/index.html"):
                 self._send(200, html, "text/html; charset=utf-8")
-            elif self.path == "/ping":
+            elif path == "/ping":
                 self._json(
                     200, {"ok": True, "toptier": toptier, "fallback": ollama_fallback}
                 )
-            elif self.path == "/test":
+            elif path == "/test":
                 # isolated WebLLM repro harness (main thread vs worker, pinned vs
                 # latest) — the map page is too tangled to bisect a GPU failure in
                 test = pathlib.Path(__file__).parent / "test_webllm.html"
                 self._send(200, test.read_bytes(), "text/html; charset=utf-8")
-            elif self.path == "/history":
+            elif path == "/history":
                 with log_lock:
                     log = _read_log()
                 log.sort(key=lambda r: r.get("ts", ""), reverse=True)
