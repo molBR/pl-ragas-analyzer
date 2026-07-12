@@ -11,14 +11,18 @@
 #   docker run --rm -v "$PWD/data:/app/data" -v ollama-models:/root/.ollama \
 #     pl-ragas python sync_corpus.py
 
+# Ollama comes from the official Docker Hub image (multi-stage copy) instead of
+# the install.sh download: GitHub CDN downloads kept aborting on the VPS
+# (HTTP/2 PROTOCOL_ERROR), while Docker Hub pulls are layer-cached on the server
+# and resume/retry natively — after the first build it costs nothing. The GPU
+# runners (CUDA/ROCm, several GB) are stripped: the deploy targets are CPU-only.
+FROM ollama/ollama:latest AS ollama-src
+RUN rm -rf /usr/lib/ollama/cuda* /usr/lib/ollama/rocm*
+
 FROM python:3.11-slim
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl ca-certificates zstd \
-    && curl -fsSL https://ollama.com/install.sh | sh \
-    && apt-get purge -y curl zstd \
-    && apt-get autoremove -y \
-    && rm -rf /var/lib/apt/lists/*
+COPY --from=ollama-src /usr/bin/ollama /usr/local/bin/ollama
+COPY --from=ollama-src /usr/lib/ollama /usr/local/lib/ollama
 
 WORKDIR /app
 COPY requirements.txt .
