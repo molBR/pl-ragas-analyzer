@@ -317,6 +317,19 @@
   #evalout .metric .mval { flex: 0 0 44px; text-align: right; color: var(--ink); }
   #evalout .judge { color: var(--muted); font-size: 11px; margin-top: 8px; }
   #evalout .err { color: var(--c5); font-size: 12px; margin-top: 10px; }
+  #evalout .diag {
+    margin-top: 8px;
+    padding: 8px 10px;
+    background: var(--page);
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    color: var(--ink-2);
+    font-size: 11px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #evalout .diag b { color: var(--ink); }
 </style>
 
 <header>
@@ -749,13 +762,22 @@
   // "buffer was unmapped") even on a flagship phone. Without f16 we must use the
   // q4f32 builds, so the quantization is picked from the adapter's real features.
   let MODEL_CHAIN = [];
+  const gpuInfo = { f16: null, maxBuffer: null, maxBinding: null, vendor: null, error: null };
   async function buildModelChain() {
     let f16 = false;
     try {
       const adapter = await navigator.gpu.requestAdapter();
       f16 = !!(adapter && adapter.features && adapter.features.has("shader-f16"));
+      gpuInfo.f16 = f16;
+      if (adapter && adapter.limits) {
+        gpuInfo.maxBuffer = adapter.limits.maxBufferSize;
+        gpuInfo.maxBinding = adapter.limits.maxStorageBufferBindingSize;
+      }
+      const inf = adapter && adapter.info;
+      if (inf) gpuInfo.vendor = [inf.vendor, inf.architecture].filter(Boolean).join(" ");
     } catch (e) {
       f16 = false;
+      gpuInfo.error = String(e && e.message);
     }
     const q = f16 ? "q4f16_1" : "q4f32_1";
     const tag = f16 ? "" : " f32";
@@ -830,21 +852,16 @@
         });
         return out.choices[0].message.content;
       } catch (e) {
-        console.warn("[webllm] " + label + " falhou:", e);  // real GPU error, for diagnosis
-        failures.push(label);
+        const detail = String((e && e.message) || e).slice(0, 300);
+        console.warn("[webllm] " + label + " falhou:", e);
+        failures.push(label + " → " + detail);  // surfaced on the page: phones have no devtools
         await disposeEngine();
         evalBtn.textContent = label + " falhou — tentando um modelo menor…";
       }
     }
     // every browser model failed — hand the job to the server's local Ollama,
     // the only case where the server generates without LLM_TOPTIER
-    const err = new Error(
-      "o seu aparelho não conseguiu rodar nenhum modelo local (tentados: " +
-      failures.join(", ") + "). " +
-      (isMobile
-        ? "Celulares têm limites apertados de GPU — abra o site no computador."
-        : "Libere espaço em disco, saia do modo anônimo ou use Chrome/Edge atualizado.")
-    );
+    const err = new Error("o seu aparelho não conseguiu rodar nenhum modelo local.");
     err.exhausted = true;
     err.tried = failures;
     throw err;
@@ -854,6 +871,20 @@
   const evalBtn = document.getElementById("evalbtn");
   const evalOut = document.getElementById("evalout");
   const EVAL_LABEL = evalBtn.textContent;
+
+  // phones can't open devtools, so the GPU's real capabilities and the actual
+  // per-model errors are rendered on the page itself
+  const mb = (n) => (n ? Math.round(n / 1048576) + "MB" : "?");
+  const gpuDiagnostics = (tried) =>
+    `<div class="diag"><b>diagnóstico do seu aparelho</b>\n` +
+    `WebGPU: ${navigator.gpu ? "sim" : "NÃO"}` +
+    `${gpuInfo.vendor ? " · " + esc(gpuInfo.vendor) : ""}\n` +
+    `shader-f16: ${gpuInfo.f16 === null ? "?" : gpuInfo.f16 ? "sim" : "não (usando builds f32)"}\n` +
+    `maxBufferSize: ${mb(gpuInfo.maxBuffer)} · maxStorageBuffer: ${mb(gpuInfo.maxBinding)}\n` +
+    (gpuInfo.error ? `erro no adaptador: ${esc(gpuInfo.error)}\n` : "") +
+    `\n<b>modelos tentados</b>\n` +
+    (tried || []).map((t) => "• " + esc(t)).join("\n") +
+    `</div>`;
 
   const metricRow = (name, v) =>
     v == null
@@ -871,11 +902,14 @@
     try {
       const body = { question: text, dict: useDict, id: asked && asked.id, mode: genMode };
       let rescued = false;
+      let diag = "";
       if (genMode === "browser") {
         try {
           body.answer = await browserGenerate(text);  // generated on visitor's GPU
         } catch (e) {
-          if (!e.exhausted || !serverFallback) throw e;
+          if (!e.exhausted) throw e;
+          diag = gpuDiagnostics(e.tried);
+          if (!serverFallback) throw Object.assign(e, { diag });
           // no browser model ran here — let the server's Ollama generate instead
           rescued = true;
           body.mode = "ollama-fallback";
@@ -912,9 +946,11 @@
         `<div class="judge">gerador: ${esc(MODE_LABELS[usedMode] || usedMode)}` +
         `${usedMode === "browser" && browserModelUsed ? " · " + esc(browserModelUsed) : ""}` +
         ` · juiz: <span class="mono">${esc(d.judge)}</span> · contexto k=4 acima · ` +
-        `métricas sem referência</div>`;
+        `métricas sem referência</div>` +
+        diag;  // if the browser failed and the server rescued, show why
     } catch (e) {
-      evalOut.innerHTML = `<div class="err">falhou: ${esc(String(e.message))}</div>`;
+      evalOut.innerHTML =
+        `<div class="err">falhou: ${esc(String(e.message))}</div>` + (e.diag || "");
       evalBtn.disabled = false;
     }
     evalBtn.textContent = EVAL_LABEL;
