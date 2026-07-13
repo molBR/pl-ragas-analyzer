@@ -824,6 +824,13 @@
     "contexto fornecidos, em português. Sempre cite o número do PL relevante " +
     "(ex.: PL 3455/2026). Se o contexto não contém a resposta, diga claramente " +
     "que a informação não está disponível no contexto.";
+  // phones: the Adreno driver kills the device when a single prefill dispatch
+  // exceeds a token threshold (S25 bisect: ~106 passes, ~422 dies; decode is
+  // safe) — every prompt token counts, so mobile gets a ~⅓-size system prompt
+  const SYSTEM_PT_MOBILE =
+    "Responda sobre projetos de lei (PLs) da Câmara dos Deputados usando só o " +
+    "contexto dado, em português, citando o número do PL. Sem resposta no " +
+    "contexto, diga isso.";
   let engine = null;
   let loadedModelId = null;
 
@@ -870,12 +877,12 @@
     browserModelUsed = null;
   }
 
-  // The S25 bisect (DEBUG_WEBLLM.md) killed every other hypothesis: the device
-  // dies on ACCUMULATED GPU TIME (big prefill OR long decode both kill it; the
-  // same kernels in short runs pass). So each retry rung must do less TOTAL
-  // work than the previous — shrinking prompt and decode along with the model,
-  // not the model alone. A smaller model also buys headroom: ~3× less compute
-  // per token means the 0.5B fits 4 bills in the time budget where the 1B fit 1.
+  // The S25 bisect (DEBUG_WEBLLM.md) pinned the killer: the Adreno driver
+  // kills the device when a SINGLE PREFILL DISPATCH exceeds a token threshold
+  // (~106-token prompt passes, ~422 dies on the 0.5B; decode walked to seq
+  // ≈455 unharmed). Decode is safe — only the PROMPT must stay under the
+  // threshold, so mobile rungs shrink docs (and use the short system prompt
+  // via clip), not the answer budget.
   async function buildAttempts() {
     if (!MODEL_CHAIN.length) await buildModelChain();
     if (!isMobile) {
@@ -884,9 +891,9 @@
     }
     const Q05 = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
     return [
-      { id: Q05, label: "Qwen2.5 0.5B · 4 PLs", docs: 4, maxTok: 192, clip: true },
-      { id: Q05, label: "Qwen2.5 0.5B · 2 PLs", docs: 2, maxTok: 160, clip: true },
-      { id: "SmolLM2-360M-Instruct-q4f32_1-MLC", label: "SmolLM2 360M · 2 PLs", docs: 2, maxTok: 128, clip: true },
+      { id: Q05, label: "Qwen2.5 0.5B · 2 PLs", docs: 2, maxTok: 256, clip: true },
+      { id: Q05, label: "Qwen2.5 0.5B · 1 PL", docs: 1, maxTok: 224, clip: true },
+      { id: "SmolLM2-360M-Instruct-q4f32_1-MLC", label: "SmolLM2 360M · 1 PL", docs: 1, maxTok: 128, clip: true },
       { id: "SmolLM2-135M-Instruct-q0f32-MLC", label: "SmolLM2 135M · 1 PL", docs: 1, maxTok: 96, clip: true },
     ];
   }
@@ -949,7 +956,7 @@
           const ctx = asked.top.slice(0, a.docs)
             .map(([j]) => docText(pts[j], a.clip)).join("\n\n---\n\n");
           const messages = [
-            { role: "system", content: SYSTEM_PT },
+            { role: "system", content: a.clip ? SYSTEM_PT_MOBILE : SYSTEM_PT },
             { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: " + text },
           ];
           const out = await engine.chat.completions.create({

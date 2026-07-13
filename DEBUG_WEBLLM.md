@@ -179,6 +179,41 @@ Em toda falha, olhar se a linha `⚠ SENTINELA perdido` aparece e com que
 e restaura no `finally` (`resumeMap()`). Cobre a hipótese do canvas de graça —
 o painel de resposta cobre o mapa nesse momento de qualquer jeito.
 
+## VEREDICTO (2026-07-12, par de rodadas decisivo)
+
+| Rodada (0.5B, `map=off`) | Prompt | Decode | Resultado |
+|---|---|---|---|
+| `docs=4&max=192` | ~422 tokens | — | ❌ morreu aos 6.7s, no prefill |
+| `docs=0&max=512&long=1` | ~106 tokens | 349 tokens, até seq ≈ 455 | ✅ 18.9s, sentinela quieto |
+
+- **Mapa absolvido em definitivo** (falha com o mapa derrubado) e **duração
+  morta em definitivo** (18.9s de corrida, 16.4s de decode contínuo, passou).
+- **Causa raiz:** o driver Adreno mata o device quando **um único despacho de
+  prefill** excede um limiar de tokens — entre **~106 e ~422** no 0.5B. O
+  decode (1 token por despacho) é **seguro**: caminhou até seq ≈ 455, além do
+  comprimento de sequência que o prefill não atravessa. É a hipótese B na forma
+  final: shape do kernel de prefill em lote, não sequência, não tempo, não
+  página. Explica o `docs=1&max=512` errático no 1B (~200 tokens × dispatch 2×
+  maior por token = beira do limiar; flaky).
+- **Consequência de produto:** só o **prompt** precisa caber sob o limiar;
+  respostas longas são livres.
+
+**Mitigações aplicadas** (além das anteriores): system prompt móvel curto
+(`SYSTEM_PT_MOBILE`, ~⅓ do tamanho) e escada móvel re-dimensionada — começa em
+**2 PLs clipados + system curto (~240 tokens)** e desce para 1 PL; `max_tokens`
+subiu (decode é seguro).
+
+**Falta só o número exato do limiar** — varredura no S25 (0.5B, `max=16`):
+
+1. `/?selftest=6&docs=1&max=16&model=small` (~180 tokens)
+2. `/?selftest=6&docs=2&max=16&model=small` (~260 tokens)
+3. `/?selftest=6&docs=3&max=16&model=small` (~340 tokens)
+
+O painel imprime o `prompt total ~N` de cada um; o último N que passa é o
+orçamento. Se `docs=2` (~260) passar, a escada de produção como está funciona;
+se falhar, apertar o clip (280 → 200 chars) ou cair para 1 PL no primeiro
+degrau.
+
 **Pendente para fechar:** os carimbos do harness — em quantos segundos cada
 falha ocorreu e em qual fase, e se as linhas `wake lock LIBERADO` /
 `visibilitychange: hidden` apareceram antes da falha. Se as falhas se agrupam
