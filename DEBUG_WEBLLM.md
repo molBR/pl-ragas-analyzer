@@ -111,21 +111,52 @@ um bug de shape não distinguiria `max=16` de `max=512` com prompt idêntico.
 O único fator comum às falhas é o **trabalho acumulado de GPU** (prefill grande
 OU decode longo) → **A (duração) é a sobrevivente**.
 
-**Porém a linha 4 enfraquece a duração pura:** em unidades de computação do 1B,
-0.5B·4 docs·192 (~⅓ do custo por token) ≈ menos trabalho que 1B·1 doc·16, que
-passa. Se fosse só tempo acumulado do WebLLM, esse teste deveria passar. Sobra
-a interação **corrida longa × página do mapa**: o canvas vivo (superfície de
-GPU + compositor + redraws) compete pela GPU o tempo inteiro — os testes que
-"absolveram" o canvas (hipóteses 8/9) eram todos **curtos**. Novo knob
-`&map=off` no selftest derruba o mapa de verdade (canvas 0×0 libera a
-superfície, observers desligados) antes de rodar:
+**O log carimbado da linha 4 matou a duração de vez:** falha aos **6.9s**, em
+**prefill**, com wake lock ativo, sem `visibilitychange` (o `wake lock
+LIBERADO` aos 6.9s é o próprio harness soltando no `finally` após a falha).
+Nada de watchdog de 30–60s, nada de tela apagando. **A morreu.**
 
-- `/?selftest=6&docs=4&max=192&model=small&map=off` — o degrau móvel novo, sem mapa
-- `/?selftest=6&docs=3&max=16&map=off` — a falha conhecida do 1B, sem mapa
+**E a hipótese B ressuscitou, corrigida:** o argumento que a "matou" ("o decode
+despacha os mesmos kernels a cada token") estava **errado** — o kernel de
+atenção cresce com o comprimento do KV: no passo 500 do decode a sequência tem
+~700 tokens, shape diferente do passo 16. A teoria que explica **todas** as
+linhas é um **limiar de comprimento de sequência** no driver Adreno: prefill
+grande cruza o limiar de uma vez; decode longo cruza token a token; modelo
+menor não ajuda porque o limiar é em tokens, não em FLOPs.
 
-Passar com `map=off` → correção de produto: suspender o mapa durante a geração
-e restaurar depois. Falhar → o mapa está absolvido de vez, e o suspeito vira o
-resto do ambiente da página (2MB de JSON vivos, listeners) ou o próprio device.
+O harness agora carimba a posição na sequência: prompt total estimado no
+início, e na falha do decode o token exato (`seq ≈ prompt+decoded`). Predição
+falsificável: o token de morte do decode e o limiar do prefill devem **bater
+no mesmo comprimento de sequência**.
+
+**Limiar de sequência também rachou:** `docs=1&max=512` morre **no prefill** —
+mas o mesmo prompt de ~200 tokens passa com `max=16`. `max_tokens` não deveria
+mudar nada antes do primeiro token. Duas leituras sobram:
+
+- **(C) Morte ancorada no tempo (~4–7s após criar o device)** — a falha
+  documentada foi aos 6.9s; "prefill" no painel só significa "antes do 1º token
+  chegar". `max=16` com prompt curto TERMINA antes da janela; o resto é pego no
+  meio, em qualquer fase.
+- **(D) Flakiness / estado do aparelho** (térmico, memória entre rodadas) —
+  exige teste de reprodutibilidade antes de acreditar em qualquer limiar.
+
+**Instrumentos novos no harness** (além dos carimbos): um **device SENTINELA**
+(nível ≥2) que só escuta o próprio `lost` — se morrer junto do WebLLM é reset
+global do driver e o `reason` sai carimbado; se sobreviver, a perda é local ao
+device do WebLLM. E o decode agora loga progresso a cada 32 tokens.
+
+**Próximas rodadas no S25 (reportar o painel inteiro, os carimbos importam):**
+
+1. `/?selftest=6&docs=1&max=16` **duas vezes** — o caso que passava; se agora
+   falhar, (D) contamina tudo e o aparelho precisa esfriar/reiniciar o Chrome.
+2. `/?selftest=6&docs=0&max=512&model=small` — prompt mínimo (~120 tokens de
+   sistema), decode longo. Morrer ~6–7s → (C); sobreviver além de 10s → tempo
+   descartado.
+3. `/?selftest=6&docs=4&max=192&model=small&map=off` — ainda pendente
+   (confirmar a linha "mapa DERRUBADO" no painel).
+
+Em toda falha, olhar se a linha `⚠ SENTINELA perdido` aparece e com que
+`reason` — é o dado que separa reset global de kill local.
 
 **Pendente para fechar:** os carimbos do harness — em quantos segundos cada
 falha ocorreu e em qual fase, e se as linhas `wake lock LIBERADO` /

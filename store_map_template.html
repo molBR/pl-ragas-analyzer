@@ -1151,6 +1151,10 @@
       const t0 = performance.now();
       const secs = () => ((performance.now() - t0) / 1000).toFixed(1) + "s";
       let phase = "setup";
+      // posição na sequência quando falha: se o limiar for de COMPRIMENTO DE
+      // SEQUÊNCIA (kernel de atenção cresce com o KV), prompt+decoded na falha
+      // do decode deve bater com o limiar do prefill
+      let decoded = 0, promptTok = 0;
       let wakeLock = null;
       document.addEventListener("visibilitychange", () =>
         say(`[${secs()}] visibilitychange: ${document.visibilityState} (fase: ${phase})`));
@@ -1190,6 +1194,19 @@
         if (n >= 2) {
           const a = await navigator.gpu.requestAdapter();  // nunca liberado, como no código real
           say("adaptador obtido (f16=" + a.features.has("shader-f16") + ") e mantido vivo");
+          // device SENTINELA: não faz nada, só escuta o próprio `lost`. Se ele
+          // morrer junto com o do WebLLM é reset GLOBAL do driver (o reason sai
+          // no painel, carimbado); se sobreviver à falha do WebLLM, a perda é
+          // local ao device do WebLLM (OOM/kill dirigido, não reset)
+          try {
+            const sentinel = await a.requestDevice();
+            sentinel.lost.then((info) =>
+              say(`[${secs()}] ⚠ SENTINELA perdido na fase "${phase}": ` +
+                  `reason=${info.reason} ${info.message || ""}`));
+            say("device sentinela criado — vigiando device-lost global");
+          } catch (e) {
+            say("sentinela indisponível: " + (e && e.message));
+          }
         }
         const opts = {
           initProgressCallback: (p) => {
@@ -1201,11 +1218,11 @@
             if (pct % 20 === 0) say("  " + pct + "%");
           },
         };
-        // levels >= 6 exercise the REAL prompt. Capping context_window_size didn't
-        // help, so prompt LENGTH and output LENGTH are now separate knobs: a long
-        // prefill takes seconds of GPU compute, and Android kills a GPU context
-        // that runs too long (device lost -> the buffer dies mid-mapAsync). The
-        // matrix below tells a size problem apart from a duration problem.
+        // levels >= 6 exercise the REAL prompt with docs/max/model as knobs.
+        // Duration is ruled out (S25 dies at ~7s with wake lock held, screen on);
+        // the live suspect is SEQUENCE LENGTH — the attention kernel's shape grows
+        // with the KV, so a big prefill and a long decode cross the same driver
+        // threshold from different directions. decoded+promptTok pin it down.
         const qs = new URLSearchParams(location.search);
         const nDocs = Math.min(Number(qs.get("docs") ?? 4), 8);   // context length
         const maxTok = Number(qs.get("max") ?? 512);              // decode length
@@ -1240,7 +1257,9 @@
                   "Pergunta: Existe algum PL sobre apostas?" },
             ]
           : [{ role: "user", content: "Diga apenas: funcionou." }];
-        if (bigPrompt) say("contexto: ~" + Math.round(ctx.length / 4) + " tokens");
+        promptTok = Math.round(messages.map((m) => m.content).join(" ").length / 4);
+        if (bigPrompt) say("contexto: ~" + Math.round(ctx.length / 4) +
+            " tokens · prompt total ~" + promptTok + " (sistema + pergunta inclusos)");
 
         // streaming: o primeiro token é a fronteira prefill→decode, então uma
         // falha fica carimbada com a fase certa (o desempate A×B depende disso)
@@ -1253,25 +1272,33 @@
           max_tokens: bigPrompt ? maxTok : 20,
           stream: true,
         });
-        let text = "", nTok = 0;
+        let text = "";
+        decoded = 0;
         for await (const chunk of stream) {
           if (phase === "prefill") {
             phase = "decode";
             say(`[${secs()}] ✓ prefill OK em ${((performance.now() - t1) / 1000).toFixed(1)}s — decodificando…`);
           }
           const delta = chunk.choices[0] && chunk.choices[0].delta.content;
-          if (delta) { text += delta; nTok++; }
+          if (delta) {
+            text += delta;
+            decoded++;
+            if (decoded % 32 === 0) say(`[${secs()}] …token ${decoded} (seq ≈ ${promptTok + decoded})`);
+          }
         }
         say(`[${secs()}] ✓ GEROU em ${((performance.now() - t1) / 1000).toFixed(1)}s ` +
-            `(~${nTok} tokens): ` + text.trim().slice(0, 100));
+            `(~${decoded} tokens, seq final ≈ ${promptTok + decoded}): ` + text.trim().slice(0, 100));
         say("RESULTADO: ✅ funciona");
       } catch (e) {
         say(`[${secs()}] ✗ FALHOU na fase "${phase}": ` +
             (e && e.message ? e.message : String(e)));
         say("RESULTADO: ❌ falhou aos " + secs() + " em " + phase +
             (phase === "prefill"
-              ? " (assassino é o prefill — varrer docs=1,2,3 com max=16 e repetir com model=small)"
-              : phase === "decode" ? " (decode longo — aponta para duração, hipótese A)" : ""));
+              ? ` — prompt de ~${promptTok} tokens não sobreviveu ao prefill`
+              : phase === "decode"
+                ? ` — morreu no token ${decoded} do decode (seq ≈ ${promptTok + decoded}); ` +
+                  "compare com o limiar do prefill: se bater, é limiar de sequência"
+                : ""));
       } finally {
         if (wakeLock) { try { await wakeLock.release(); } catch (e) { /* já solto */ } }
       }
