@@ -158,6 +158,27 @@ device do WebLLM. E o decode agora loga progresso a cada 32 tokens.
 Em toda falha, olhar se a linha `⚠ SENTINELA perdido` aparece e com que
 `reason` — é o dado que separa reset global de kill local.
 
+### Rodada de 2026-07-12: `docs=0&max=512&model=small&map=off` ✅ PASSOU
+
+- Prompt ~96 tokens, prefill 4.4s (warmup de shaders), gerou 19 tokens (EOS
+  natural — o decode longo **não** foi exercitado), total 7.6s, sentinela quieto.
+- **Enfraquece (C)**: sobreviveu além dos 6.9s da falha documentada, e um
+  prefill de 4.4s passou enquanto o teste que falhou morreu aos 4.1s de prefill
+  — duração de prefill sozinha não mata.
+- **Confundido**: `docs=0` E `map=off` mudaram juntos — não separa "prompt
+  pequeno salvou" de "derrubar o mapa salvou". O teste 3 acima (docs=4 +
+  map=off) é o desempate.
+- Novo knob `&long=1`: pergunta que força o decode até `max_tokens` (a pergunta
+  normal morre em ~20 tokens por EOS). Teste de decode longo de verdade:
+  `/?selftest=6&docs=0&max=512&model=small&map=off&long=1`.
+
+### Mitigação adicional em produção (mesma data)
+
+`browserGenerate` agora **suspende o mapa** durante a geração no celular
+(`suspendMap()`: canvas 0×0 libera a superfície de GPU, observers desligados)
+e restaura no `finally` (`resumeMap()`). Cobre a hipótese do canvas de graça —
+o painel de resposta cobre o mapa nesse momento de qualquer jeito.
+
 **Pendente para fechar:** os carimbos do harness — em quantos segundos cada
 falha ocorreu e em qual fase, e se as linhas `wake lock LIBERADO` /
 `visibilitychange: hidden` apareceram antes da falha. Se as falhas se agrupam

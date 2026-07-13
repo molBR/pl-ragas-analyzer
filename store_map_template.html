@@ -904,6 +904,10 @@
     } catch (e) {
       /* denied or unsupported — generation still works, just riskier */
     }
+    // on phones the live canvas is still a suspect (its GPU surface + redraws
+    // share the device budget with WebLLM) — freeing it during generation is
+    // free insurance either way; the answer panel covers the map anyway
+    if (isMobile) suspendMap();
     try {
       // a phone can OOM either while LOADING (cache.add) or while GENERATING
       // (mapAsync: "buffer was unmapped") — so load and generation share one try,
@@ -974,6 +978,7 @@
       err.tried = failures;
       throw err;
     } finally {
+      if (isMobile) resumeMap();
       if (wakeLock) { try { await wakeLock.release(); } catch (e) { /* já solto */ } }
     }
   }
@@ -1226,13 +1231,17 @@
         const qs = new URLSearchParams(location.search);
         const nDocs = Math.min(Number(qs.get("docs") ?? 4), 8);   // context length
         const maxTok = Number(qs.get("max") ?? 512);              // decode length
+        // &long=1 — pergunta que força o decode até max_tokens: a pergunta
+        // normal morre em ~20 tokens por EOS e nunca testa decode longo
+        const longAnswer = qs.get("long") === "1";
         const smallModel = qs.get("model") === "small";
         const modelId = smallModel ? "Qwen2.5-0.5B-Instruct-q4f32_1-MLC" : MODEL;
         const bigPrompt = n >= 6;
         const chatOpts =
           n >= 7 ? { context_window_size: 2048, prefill_chunk_size: 256 } : undefined;
         if (bigPrompt) {
-          say(`params: docs=${nDocs} max_tokens=${maxTok} modelo=${smallModel ? "0.5B" : "1B"}`);
+          say(`params: docs=${nDocs} max_tokens=${maxTok} modelo=${smallModel ? "0.5B" : "1B"}` +
+              (longAnswer ? " pergunta=longa (força decode até max)" : ""));
         }
         if (chatOpts) say("limitando contexto: " + JSON.stringify(chatOpts));
 
@@ -1250,11 +1259,14 @@
         const ctx = pts.slice(0, nDocs)
           .map((p) => `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nSituação: ${p.situacao}`)
           .join("\n\n---\n\n");
+        const question = longAnswer
+          ? "Liste 50 temas possíveis para projetos de lei, numerados, um por linha."
+          : "Existe algum PL sobre apostas?";
         const messages = bigPrompt
           ? [
               { role: "system", content: SYSTEM_PT },
               { role: "user", content: (nDocs ? "Contexto:\n\n" + ctx + "\n\n" : "") +
-                  "Pergunta: Existe algum PL sobre apostas?" },
+                  "Pergunta: " + question },
             ]
           : [{ role: "user", content: "Diga apenas: funcionou." }];
         promptTok = Math.round(messages.map((m) => m.content).join(" ").length / 4);
@@ -1326,5 +1338,14 @@
     canvas.width = 0;
     canvas.height = 0;
     canvas.style.display = "none";
+  }
+
+  function resumeMap() {
+    canvas.style.display = "";
+    mapRO.observe(canvas);
+    mapMO.observe(document.documentElement, {
+      attributes: true, attributeFilter: ["data-theme"],
+    });
+    resize();  // reallocates the surface at the right size and redraws
   }
 </script>
