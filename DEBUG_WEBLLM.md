@@ -215,6 +215,15 @@ Consequência honesta para o estudo: no celular a resposta cita no máximo o
 PL top-1 da recuperação — se a resposta certa estiver no top-2..4, o modo
 navegador não a verá. Desktop segue com k=4 completo.
 
+**Pergunta em aberto: modelo menor compraria mais docs?** Provavelmente não —
+1B e 0.5B têm limiares parecidos **em tokens** (~200–260), sugerindo que o
+driver limita a dimensão de tokens do despacho, não o trabalho total. Predição
+falsificável com o knob estendido (`model=360m` / `model=135m`):
+`/?selftest=6&docs=2&max=16&model=135m` — se passar, o limiar escala com o
+modelo e vale reavaliar; se morrer (~260 tokens de novo), está selado. Ressalva:
+SmolLM2 é fraco em português — mesmo passando, o doc extra pode não compensar a
+queda de qualidade da resposta.
+
 **Pendente para fechar:** os carimbos do harness — em quantos segundos cada
 falha ocorreu e em qual fase, e se as linhas `wake lock LIBERADO` /
 `visibilitychange: hidden` apareceram antes da falha. Se as falhas se agrupam

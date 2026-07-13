@@ -1244,13 +1244,21 @@
         // &long=1 — pergunta que força o decode até max_tokens: a pergunta
         // normal morre em ~20 tokens por EOS e nunca testa decode longo
         const longAnswer = qs.get("long") === "1";
-        const smallModel = qs.get("model") === "small";
-        const modelId = smallModel ? "Qwen2.5-0.5B-Instruct-q4f32_1-MLC" : MODEL;
+        // model=small|360m|135m — se o limiar de prefill escalar com o tamanho
+        // do modelo, um modelo menor compra mais docs; se for em TOKENS (como
+        // 1B×0.5B sugerem: ~200-260 nos dois), o 135M morre no mesmo lugar
+        const MODEL_KNOB = {
+          small: "Qwen2.5-0.5B-Instruct-q4f32_1-MLC",
+          "360m": "SmolLM2-360M-Instruct-q4f32_1-MLC",
+          "135m": "SmolLM2-135M-Instruct-q0f32-MLC",
+        };
+        const modelKnob = qs.get("model");
+        const modelId = MODEL_KNOB[modelKnob] || MODEL;
         const bigPrompt = n >= 6;
         const chatOpts =
           n >= 7 ? { context_window_size: 2048, prefill_chunk_size: 256 } : undefined;
         if (bigPrompt) {
-          say(`params: docs=${nDocs} max_tokens=${maxTok} modelo=${smallModel ? "0.5B" : "1B"}` +
+          say(`params: docs=${nDocs} max_tokens=${maxTok} modelo=${modelKnob || "1B"}` +
               (longAnswer ? " pergunta=longa (força decode até max)" : ""));
         }
         if (chatOpts) say("limitando contexto: " + JSON.stringify(chatOpts));
