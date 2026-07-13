@@ -24,13 +24,136 @@ Failed to execute 'mapAsync' on 'GPUBuffer': Buffer was unmapped before mapping 
 | 7 | Versão do WebLLM (esm.run entrega `latest`) | `/test` com 0.2.79 fixa | ❌ **falso** — passa nas duas versões |
 | 8 | Canvas do mapa consome a memória de GPU | `/test` pintando canvas idêntico (DPR, 3302 pontos) antes de carregar | ❌ **falso** — passa mesmo assim |
 | 9 | Ambiente da página do mapa (2MB de JSON, observers) | `?selftest=1` — WebLLM cru **dentro da página do mapa** | ❌ **falso** — **passa** |
+| 10 | O defeito está no código da cadeia (`buildModelChain` etc.) | níveis 2–4 (adapter retido, DOM a cada tick, worker) e nível 6 (prompt real **sem nada da cadeia**) | ❌ **falso** — 2–4 passam; **nível 6 falha sem a cadeia**. O gatilho é o **prompt real (~1k tokens)**, não o código em volta |
+| 11 | KV-cache dimensionado pelo contexto default (128k) | nível 7: `context_window_size: 2048` + `prefill_chunk_size: 256` | ❌ **falso** — falha igual (o commit `0bed745` dizia que o cap resolvia; o nível 7 desmentiu) |
 
-## Conclusão do bisect
+## Conclusão do bisect (revisada)
 
-- O aparelho, o driver, o modelo, a quantização, a versão e a página **estão OK**.
-- `/test` (todos os modos) passa. `?selftest=1` (WebLLM cru dentro do mapa) **passa**.
-- Logo: **o defeito está no código que eu envolvi em volta do WebLLM** —
-  `buildModelChain()` / `browserGenerate()` / worker / `disposeEngine()`.
+- ~~O defeito está no código que eu envolvi em volta do WebLLM~~ — **desmentido pela
+  hipótese 10**: o nível 6 falha sem nenhum código da cadeia.
+- O aparelho, o driver, o modelo, a quantização, a versão, a página **e a cadeia**
+  estão OK. O único fator que separa o que passa do que falha é o **tamanho do
+  prompt**: 5 tokens gera; sistema + 4 PLs (~1k tokens) mata o device.
+
+## Opinião crítica (Claude, 2026-07-12) — o que está certo e o que está errado
+
+**Certo:**
+
+- O método do bisect está correto e as hipóteses 1–9 estão bem mortas; não revisitar.
+- A leitura do `27ebbb7` (duração como suspeita principal) é razoável e os knobs
+  `docs=`/`max=`/`model=` são exatamente o instrumento certo para o desempate.
+
+**Errado ou impreciso:**
+
+- A conclusão original ("o defeito está no código que eu envolvi") sobreviveu no
+  documento depois de já ter sido desmentida pelo nível 6 — corrigida acima.
+- O commit `0bed745` ("the cap fixes it") afirmou a correção **antes** de o nível 7
+  rodar; o resultado real foi falha. Cuidado com commits que declaram vitória antes
+  do teste no aparelho.
+- Ressalva técnica: `prefill_chunk_size` no MLC é propriedade **de compilação**
+  (baked no WASM do modelo); o override em runtime pode ser parcial ou ignorado.
+  Ou seja, o nível 7 talvez tenha testado só o cap de `context_window_size`. Não
+  salva a teoria do KV-cache (o cap de contexto sozinho já encolheria o KV-cache e
+  não ajudou), mas aquele knob pode ser um no-op.
+- **Como ler o erro:** `mapAsync: Buffer was unmapped` é **sintoma, não causa**.
+  Ele aparece sempre que o device/contexto WebGPU morre com um readback pendente
+  (o WebLLM lê logits de volta a cada passo). A pergunta certa não é "quem
+  desmapeou o buffer", e sim "**quem matou o device no meio do trabalho**".
+
+**Hipóteses sobreviventes (em ordem de plausibilidade):**
+
+- **(A) Duração** — ~1k tokens de prefill f32 num Adreno + até 512 tokens de decode
+  são dezenas de segundos a minutos de GPU quase contínua. O Android/Adreno tem
+  detecção de "GPU hang", e o Chrome derruba o device quando a aba perde
+  visibilidade. Caso mundano e muito plausível: **a tela apaga** durante a geração
+  (timeout de 30s–1min no S25) → Chrome suspende a página → device lost. Os testes
+  curtos passam porque terminam antes do timeout.
+- **(B) Forma/tamanho de kernel** — o prefill de batch grande despacha shapes
+  (workgroup/shared memory) que o prompt de 5 tokens nunca exercita; driver Adreno
+  quebrando num shape específico é um clássico. Assinatura: um **limiar fixo de
+  tokens** onde começa a falhar, igual nos dois modelos.
+
+**Plano de desempate (rodar no S25, nesta ordem):**
+
+1. `/?selftest=6&docs=4&max=16` — prompt real, decode mínimo. Falha → o assassino é
+   o *prefill*. Passa → é o *decode* longo (aponta direto para A).
+2. `/?selftest=6&docs=1&max=512` — espelho do teste 1 (prompt curto, decode longo).
+3. Se o prefill for o culpado: varrer `docs=1,2,3` com `max=16` para achar o limiar,
+   e repetir com `model=small` (0.5B, ~3× menos computação por token).
+   **Mesmo limiar em tokens** nos dois modelos → B (shape/driver).
+   **Limiar maior (ou some) no modelo pequeno** → A (duração).
+
+Acréscimos baratos ao harness antes de rodar — **feitos** (selftest do
+`store_map_template.html`): `navigator.wakeLock.request("screen")` durante o teste
+(com log do release — se a falha coincidir com ele, era a tela apagando), log de
+`visibilitychange` com timestamp, e todas as linhas do painel carimbadas com o
+instante relativo ao início. A geração agora usa `stream: true` só no selftest: o
+primeiro token é a fronteira prefill→decode, então a falha sai carimbada como
+"falhou aos Xs na fase prefill/decode" (o desempate A×B depende disso).
+
+**Mitigações prováveis** se A confirmar: wake lock durante a geração, `max_tokens`
+512 → ~192 (as respostas citam 1–2 PLs), contexto 4 → 2 PLs no celular, escada
+mobile começando pelo 0.5B. Se B: encolher o prompt para baixo do limiar (mesmos
+knobs, motivo diferente).
+
+## Resultados do desempate no S25 (2026-07-12)
+
+| Teste | Prefill | Decode | Resultado |
+|---|---|---|---|
+| `docs=1&max=16` (curto + curto) | pequeno | curto | ✅ passa |
+| `docs=3..4&max=16` | grande | curto | ❌ falha |
+| `docs=1&max=512` | pequeno | longo | ❌ falha |
+| `docs=4&max=192&model=small` (0.5B) | grande | médio | ❌ falha |
+
+**Leitura:** a hipótese **B (shape de kernel) morreu** — o decode despacha os
+mesmos kernels a cada token, então 512 passos usam os mesmos shapes que 16;
+um bug de shape não distinguiria `max=16` de `max=512` com prompt idêntico.
+O único fator comum às falhas é o **trabalho acumulado de GPU** (prefill grande
+OU decode longo) → **A (duração) é a sobrevivente**.
+
+**Porém a linha 4 enfraquece a duração pura:** em unidades de computação do 1B,
+0.5B·4 docs·192 (~⅓ do custo por token) ≈ menos trabalho que 1B·1 doc·16, que
+passa. Se fosse só tempo acumulado do WebLLM, esse teste deveria passar. Sobra
+a interação **corrida longa × página do mapa**: o canvas vivo (superfície de
+GPU + compositor + redraws) compete pela GPU o tempo inteiro — os testes que
+"absolveram" o canvas (hipóteses 8/9) eram todos **curtos**. Novo knob
+`&map=off` no selftest derruba o mapa de verdade (canvas 0×0 libera a
+superfície, observers desligados) antes de rodar:
+
+- `/?selftest=6&docs=4&max=192&model=small&map=off` — o degrau móvel novo, sem mapa
+- `/?selftest=6&docs=3&max=16&map=off` — a falha conhecida do 1B, sem mapa
+
+Passar com `map=off` → correção de produto: suspender o mapa durante a geração
+e restaurar depois. Falhar → o mapa está absolvido de vez, e o suspeito vira o
+resto do ambiente da página (2MB de JSON vivos, listeners) ou o próprio device.
+
+**Pendente para fechar:** os carimbos do harness — em quantos segundos cada
+falha ocorreu e em qual fase, e se as linhas `wake lock LIBERADO` /
+`visibilitychange: hidden` apareceram antes da falha. Se as falhas se agrupam
+num tempo de parede parecido (~30–60s), é watchdog/timeout; se coincidem com
+perda de visibilidade, é a tela/aba — correção de produto trivial.
+
+## Mitigações implementadas (2026-07-12, `browserGenerate`)
+
+O orçamento é de **tempo de GPU**, não de número de leis — então dá para manter
+4 PLs no celular gastando menos por lei:
+
+1. **Escada por tentativa, não por modelo** (`buildAttempts`): cada degrau reduz
+   o **trabalho total** (modelo × prefill × decode), não só o modelo. Mobile:
+   0.5B·4 PLs·192tok → 0.5B·2 PLs·160 → 360M·2 PLs·128 → 135M·1 PL·96.
+   Desktop segue como era (4 PLs, 512 tokens, cadeia de modelos existente).
+2. **4 PLs continuam no contexto móvel** porque (a) o 0.5B gasta ~3× menos tempo
+   por token que o 1B — o orçamento que cabia 1 doc no 1B cabe ~4 no 0.5B — e
+   (b) as ementas são **clipadas em 280 chars** no prompt móvel (`docText(p,
+   clip)`): número do PL e assunto sobrevivem; 4 clipadas custam menos que 2
+   inteiras.
+3. **Wake lock durante a geração inteira** (adquirido no início do
+   `browserGenerate`, solto no `finally`) — tela apagando durante decode lento
+   era um dos jeitos plausíveis de o Chrome derrubar o device.
+
+O prompt agora é montado **por degrau** (docs variam), e a engine é reutilizada
+entre degraus do mesmo modelo (`loadedModelId`). O fallback para o Ollama do
+servidor quando tudo falha continua igual.
 
 ## O que o código do mapa faz e o selftest não faz
 

@@ -825,9 +825,16 @@
     "(ex.: PL 3455/2026). Se o contexto não contém a resposta, diga claramente " +
     "que a informação não está disponível no contexto.";
   let engine = null;
+  let loadedModelId = null;
 
-  const docText = (p) =>
-    `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nData de apresentação: ${p.data}\nSituação atual: ${p.situacao}`;
+  // clip: phones pay GPU time per token and the S25 bisect showed the device
+  // dies on TOTAL accumulated work — 4 clipped bills cost less than 2 full ones
+  // and beat 1 full bill for citing the right PL (the number + subject survive
+  // the cut; only the tail of a long ementa is lost)
+  const docText = (p, clip) => {
+    const em = clip && p.ementa.length > 280 ? p.ementa.slice(0, 280) + "…" : p.ementa;
+    return `${p.pl} — ${em}\nAutor: ${p.autor}\nData de apresentação: ${p.data}\nSituação atual: ${p.situacao}`;
+  };
 
   // The engine runs in a Web Worker, as WebLLM recommends. On the main thread it
   // shares a thread with this page's canvas (thousands of points, redraws on
@@ -859,77 +866,116 @@
       worker = null;
     }
     engine = null;
+    loadedModelId = null;
     browserModelUsed = null;
+  }
+
+  // The S25 bisect (DEBUG_WEBLLM.md) killed every other hypothesis: the device
+  // dies on ACCUMULATED GPU TIME (big prefill OR long decode both kill it; the
+  // same kernels in short runs pass). So each retry rung must do less TOTAL
+  // work than the previous — shrinking prompt and decode along with the model,
+  // not the model alone. A smaller model also buys headroom: ~3× less compute
+  // per token means the 0.5B fits 4 bills in the time budget where the 1B fit 1.
+  async function buildAttempts() {
+    if (!MODEL_CHAIN.length) await buildModelChain();
+    if (!isMobile) {
+      return MODEL_CHAIN.map(([id, label]) =>
+        ({ id, label, docs: 4, maxTok: 512, clip: false }));
+    }
+    const Q05 = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
+    return [
+      { id: Q05, label: "Qwen2.5 0.5B · 4 PLs", docs: 4, maxTok: 192, clip: true },
+      { id: Q05, label: "Qwen2.5 0.5B · 2 PLs", docs: 2, maxTok: 160, clip: true },
+      { id: "SmolLM2-360M-Instruct-q4f32_1-MLC", label: "SmolLM2 360M · 2 PLs", docs: 2, maxTok: 128, clip: true },
+      { id: "SmolLM2-135M-Instruct-q0f32-MLC", label: "SmolLM2 135M · 1 PL", docs: 1, maxTok: 96, clip: true },
+    ];
   }
 
   async function browserGenerate(text) {
     const webllm = await import("https://esm.run/@mlc-ai/web-llm");
-    if (!MODEL_CHAIN.length) await buildModelChain();
-    const ctx = asked.top.slice(0, 4).map(([j]) => docText(pts[j])).join("\n\n---\n\n");
-    const messages = [
-      { role: "system", content: SYSTEM_PT },
-      { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: " + text },
-    ];
+    const attempts = await buildAttempts();
 
-    // a phone can OOM either while LOADING (cache.add) or while GENERATING
-    // (mapAsync: "buffer was unmapped") — so load and generation share one try,
-    // and any failure drops down to the next smaller model
-    const start = engine ? MODEL_CHAIN.findIndex(([, l]) => l === browserModelUsed) : 0;
-    const failures = [];
-    for (let i = Math.max(start, 0); i < MODEL_CHAIN.length; i++) {
-      const [id, label] = MODEL_CHAIN[i];
-      try {
-        if (!engine) {
-          const opts = {
-            initProgressCallback: (p) => {
-              evalBtn.textContent =
-                "baixando " + label + " para o seu navegador… " +
-                Math.round(p.progress * 100) + "% (só na primeira vez)";
-            },
-          };
-          // A short question generates fine on the phone; the real prompt (system +
-          // 4 bills, ~1k tokens) is what kills it, so the fault is the KV-cache /
-          // prefill buffers sized for the model's default context window (Llama 3.2
-          // advertises 128k). Cap both: the prompt never exceeds ~1.5k tokens here.
-          const chatOpts = { context_window_size: 2048, prefill_chunk_size: 256 };
-          try {
-            worker = makeWorker();
-            engine = await webllm.CreateWebWorkerMLCEngine(worker, id, opts, chatOpts);
-          } catch (workerErr) {
-            // no module workers (or blob URLs blocked) — main thread is the
-            // fallback, not the default
-            console.warn("[webllm] worker indisponível, usando main thread:", workerErr);
-            if (worker) { worker.terminate(); worker = null; }
-            engine = await webllm.CreateMLCEngine(id, opts, chatOpts);
-          }
-          browserModelUsed = label;
-        }
-        evalBtn.textContent = "gerando no seu navegador (" + label + ")…";
-        const out = await engine.chat.completions.create({
-          messages,
-          temperature: 0.2,
-          max_tokens: 512,
-        });
-        return out.choices[0].message.content;
-      } catch (e) {
-        const detail = String((e && e.message) || e).slice(0, 300);
-        console.warn("[webllm] " + label + " falhou:", e);
-        failures.push(label + " → " + detail);  // surfaced on the page: phones have no devtools
-        await disposeEngine();
-        evalBtn.textContent = label + " falhou — tentando um modelo menor…";
-        // the button text is overwritten within seconds, so keep a running log
-        // on the page — on a phone that is the only place the user can read it
-        evalOut.innerHTML =
-          `<div class="diag"><b>tentando modelos no seu navegador…</b>\n` +
-          failures.map((f) => "• " + esc(f)).join("\n") + `</div>`;
-      }
+    // generation takes tens of seconds of continuous GPU on a phone, and the
+    // screen dimming (or the tab losing visibility) is one of the ways Chrome
+    // kills the WebGPU device mid-work — hold a wake lock for the whole run
+    let wakeLock = null;
+    try {
+      if (navigator.wakeLock) wakeLock = await navigator.wakeLock.request("screen");
+    } catch (e) {
+      /* denied or unsupported — generation still works, just riskier */
     }
-    // every browser model failed — hand the job to the server's local Ollama,
-    // the only case where the server generates without LLM_TOPTIER
-    const err = new Error("o seu aparelho não conseguiu rodar nenhum modelo local.");
-    err.exhausted = true;
-    err.tried = failures;
-    throw err;
+    try {
+      // a phone can OOM either while LOADING (cache.add) or while GENERATING
+      // (mapAsync: "buffer was unmapped") — so load and generation share one try,
+      // and any failure drops to the next rung (less work, not just less model)
+      const start = engine
+        ? Math.max(attempts.findIndex((a) => a.id === loadedModelId), 0)
+        : 0;
+      const failures = [];
+      for (let i = start; i < attempts.length; i++) {
+        const a = attempts[i];
+        try {
+          if (!engine || loadedModelId !== a.id) {
+            await disposeEngine();
+            const opts = {
+              initProgressCallback: (p) => {
+                evalBtn.textContent =
+                  "baixando " + a.label + " para o seu navegador… " +
+                  Math.round(p.progress * 100) + "% (só na primeira vez)";
+              },
+            };
+            // small KV-cache: the prompt never exceeds ~1.5k tokens here (this
+            // cap alone did NOT fix the phone — see DEBUG_WEBLLM.md — but it
+            // keeps the buffers honest)
+            const chatOpts = { context_window_size: 2048, prefill_chunk_size: 256 };
+            try {
+              worker = makeWorker();
+              engine = await webllm.CreateWebWorkerMLCEngine(worker, a.id, opts, chatOpts);
+            } catch (workerErr) {
+              // no module workers (or blob URLs blocked) — main thread is the
+              // fallback, not the default
+              console.warn("[webllm] worker indisponível, usando main thread:", workerErr);
+              if (worker) { worker.terminate(); worker = null; }
+              engine = await webllm.CreateMLCEngine(a.id, opts, chatOpts);
+            }
+            loadedModelId = a.id;
+          }
+          browserModelUsed = a.label;
+          evalBtn.textContent = "gerando no seu navegador (" + a.label + ")…";
+          const ctx = asked.top.slice(0, a.docs)
+            .map(([j]) => docText(pts[j], a.clip)).join("\n\n---\n\n");
+          const messages = [
+            { role: "system", content: SYSTEM_PT },
+            { role: "user", content: "Contexto:\n\n" + ctx + "\n\nPergunta: " + text },
+          ];
+          const out = await engine.chat.completions.create({
+            messages,
+            temperature: 0.2,
+            max_tokens: a.maxTok,
+          });
+          return out.choices[0].message.content;
+        } catch (e) {
+          const detail = String((e && e.message) || e).slice(0, 300);
+          console.warn("[webllm] " + a.label + " falhou:", e);
+          failures.push(a.label + " → " + detail);  // surfaced on the page: phones have no devtools
+          await disposeEngine();
+          evalBtn.textContent = a.label + " falhou — tentando com menos trabalho…";
+          // the button text is overwritten within seconds, so keep a running log
+          // on the page — on a phone that is the only place the user can read it
+          evalOut.innerHTML =
+            `<div class="diag"><b>tentando modelos no seu navegador…</b>\n` +
+            failures.map((f) => "• " + esc(f)).join("\n") + `</div>`;
+        }
+      }
+      // every browser rung failed — hand the job to the server's local Ollama,
+      // the only case where the server generates without LLM_TOPTIER
+      const err = new Error("o seu aparelho não conseguiu rodar nenhum modelo local.");
+      err.exhausted = true;
+      err.tried = failures;
+      throw err;
+    } finally {
+      if (wakeLock) { try { await wakeLock.release(); } catch (e) { /* já solto */ } }
+    }
   }
 
   // ---- generate + Ragas evaluation ----
@@ -1099,13 +1145,44 @@
     document.body.appendChild(box);
 
     (async () => {
+      // --- instrumentação do plano de desempate (A: duração × B: shape) ---
+      // tudo com timestamp relativo ao início: a pergunta certa é "quem matou o
+      // device no meio do trabalho", então importa QUANDO e em QUAL FASE falhou
+      const t0 = performance.now();
+      const secs = () => ((performance.now() - t0) / 1000).toFixed(1) + "s";
+      let phase = "setup";
+      let wakeLock = null;
+      document.addEventListener("visibilitychange", () =>
+        say(`[${secs()}] visibilitychange: ${document.visibilityState} (fase: ${phase})`));
+      try {
+        if (navigator.wakeLock) {
+          wakeLock = await navigator.wakeLock.request("screen");
+          // o navegador solta o lock sozinho quando a aba fica oculta — se a
+          // falha coincidir com este release, era a tela apagando (hipótese A)
+          wakeLock.addEventListener("release", () =>
+            say(`[${secs()}] wake lock LIBERADO (fase: ${phase})`));
+          say(`[${secs()}] wake lock ativo — a tela não deve apagar`);
+        } else {
+          say("wake lock indisponível neste navegador");
+        }
+      } catch (e) {
+        say("wake lock falhou: " + (e && e.message));
+      }
+      // &map=off — derruba o mapa antes de rodar: canvas 0×0 (libera a
+      // superfície de GPU) + observers desligados. Se o teste passar assim,
+      // o culpado é o canvas vivo disputando a GPU durante a corrida longa.
+      if (new URLSearchParams(location.search).get("map") === "off") {
+        suspendMap();
+        say(`[${secs()}] mapa DERRUBADO — canvas liberado, observers desligados`);
+      }
       try {
         const n = Number(selftest);
         if (n === 5) {
           asked = asked || { top: pts.slice(0, 4).map((p, i) => [i, 0.5]) };
-          say("chamando browserGenerate() — cadeia completa…");
+          phase = "cadeia completa (browserGenerate)";
+          say(`[${secs()}] chamando browserGenerate() — cadeia completa…`);
           const out = await browserGenerate("Existe algum PL sobre apostas?");
-          say("✓ GEROU: " + out.slice(0, 80));
+          say(`[${secs()}] ✓ GEROU: ` + out.slice(0, 80));
           say("RESULTADO: ✅ a cadeia funciona");
           return;
         }
@@ -1143,14 +1220,15 @@
         if (chatOpts) say("limitando contexto: " + JSON.stringify(chatOpts));
 
         let eng;
+        phase = "carga do modelo";
         if (n === 4 || n >= 6) {
-          say("criando engine na Web Worker…");
+          say(`[${secs()}] criando engine na Web Worker…`);
           eng = await webllm.CreateWebWorkerMLCEngine(makeWorker(), modelId, opts, chatOpts);
         } else {
-          say("criando engine na thread principal…");
+          say(`[${secs()}] criando engine na thread principal…`);
           eng = await webllm.CreateMLCEngine(modelId, opts, chatOpts);
         }
-        say("✓ carregou. gerando…");
+        say(`[${secs()}] ✓ carregou. gerando…`);
 
         const ctx = pts.slice(0, nDocs)
           .map((p) => `${p.pl} — ${p.ementa}\nAutor: ${p.autor}\nSituação: ${p.situacao}`)
@@ -1164,27 +1242,62 @@
           : [{ role: "user", content: "Diga apenas: funcionou." }];
         if (bigPrompt) say("contexto: ~" + Math.round(ctx.length / 4) + " tokens");
 
+        // streaming: o primeiro token é a fronteira prefill→decode, então uma
+        // falha fica carimbada com a fase certa (o desempate A×B depende disso)
+        phase = "prefill";
         const t1 = performance.now();
-        const out = await eng.chat.completions.create({
+        say(`[${secs()}] prefill iniciado…`);
+        const stream = await eng.chat.completions.create({
           messages,
           temperature: 0.2,
           max_tokens: bigPrompt ? maxTok : 20,
+          stream: true,
         });
-        say(`✓ GEROU em ${((performance.now() - t1) / 1000).toFixed(1)}s: ` +
-            out.choices[0].message.content.trim().slice(0, 100));
+        let text = "", nTok = 0;
+        for await (const chunk of stream) {
+          if (phase === "prefill") {
+            phase = "decode";
+            say(`[${secs()}] ✓ prefill OK em ${((performance.now() - t1) / 1000).toFixed(1)}s — decodificando…`);
+          }
+          const delta = chunk.choices[0] && chunk.choices[0].delta.content;
+          if (delta) { text += delta; nTok++; }
+        }
+        say(`[${secs()}] ✓ GEROU em ${((performance.now() - t1) / 1000).toFixed(1)}s ` +
+            `(~${nTok} tokens): ` + text.trim().slice(0, 100));
         say("RESULTADO: ✅ funciona");
       } catch (e) {
-        say("✗ FALHOU: " + (e && e.message ? e.message : String(e)));
-        say("RESULTADO: ❌ o culpado é o que este nível acrescentou");
+        say(`[${secs()}] ✗ FALHOU na fase "${phase}": ` +
+            (e && e.message ? e.message : String(e)));
+        say("RESULTADO: ❌ falhou aos " + secs() + " em " + phase +
+            (phase === "prefill"
+              ? " (assassino é o prefill — varrer docs=1,2,3 com max=16 e repetir com model=small)"
+              : phase === "decode" ? " (decode longo — aponta para duração, hipótese A)" : ""));
+      } finally {
+        if (wakeLock) { try { await wakeLock.release(); } catch (e) { /* já solto */ } }
       }
     })();
   }
 
   // ---- theme & size reactivity ----
-  new ResizeObserver(resize).observe(canvas);
-  new MutationObserver(draw).observe(document.documentElement, {
+  const mapRO = new ResizeObserver(resize);
+  mapRO.observe(canvas);
+  const mapMO = new MutationObserver(draw);
+  mapMO.observe(document.documentElement, {
     attributes: true, attributeFilter: ["data-theme"],
   });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
   resize();
+
+  // kill the map for real: stop every redraw trigger and free the canvas' GPU
+  // backing store (assigning 0×0 releases it deterministically) — used by the
+  // selftest to ask whether a live canvas competing for the GPU during a LONG
+  // run is what breaks WebLLM (short runs beside the canvas are proven fine)
+  function suspendMap() {
+    mapRO.disconnect();
+    mapMO.disconnect();
+    tip.style.display = "none";
+    canvas.width = 0;
+    canvas.height = 0;
+    canvas.style.display = "none";
+  }
 </script>
