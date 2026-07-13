@@ -203,16 +203,17 @@ o painel de resposta cobre o mapa nesse momento de qualquer jeito.
 **2 PLs clipados + system curto (~240 tokens)** e desce para 1 PL; `max_tokens`
 subiu (decode é seguro).
 
-**Falta só o número exato do limiar** — varredura no S25 (0.5B, `max=16`):
+**Limiar cercado pela varredura (0.5B, S25):** `docs=1` (~180 tokens) **passa**,
+`docs=2` (~260) **morre**. O limiar está entre os dois. O degrau móvel de
+2 PLs clipados + system curto (~230 tokens) apostaria em cima da linha — cada
+aposta perdida custa reload + retry lentos para o usuário. Decisão: **escada
+móvel vai de 1 PL** (0.5B · 1 PL clipado · system curto ≈ 145 tokens, folga
+confortável), degraus menores idem. `max_tokens` 256 no primeiro degrau —
+decode é seguro.
 
-1. `/?selftest=6&docs=1&max=16&model=small` (~180 tokens)
-2. `/?selftest=6&docs=2&max=16&model=small` (~260 tokens)
-3. `/?selftest=6&docs=3&max=16&model=small` (~340 tokens)
-
-O painel imprime o `prompt total ~N` de cada um; o último N que passa é o
-orçamento. Se `docs=2` (~260) passar, a escada de produção como está funciona;
-se falhar, apertar o clip (280 → 200 chars) ou cair para 1 PL no primeiro
-degrau.
+Consequência honesta para o estudo: no celular a resposta cita no máximo o
+PL top-1 da recuperação — se a resposta certa estiver no top-2..4, o modo
+navegador não a verá. Desktop segue com k=4 completo.
 
 **Pendente para fechar:** os carimbos do harness — em quantos segundos cada
 falha ocorreu e em qual fase, e se as linhas `wake lock LIBERADO` /

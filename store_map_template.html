@@ -889,10 +889,13 @@
       return MODEL_CHAIN.map(([id, label]) =>
         ({ id, label, docs: 4, maxTok: 512, clip: false }));
     }
+    // S25 sweep: ~180-token prompt passes, ~260 dies — the threshold sits
+    // between them, so a 2-bill rung (~230) would gamble right on the line and
+    // charge every mobile user a slow reload+retry when it loses. One clipped
+    // bill + the short system prompt ≈ 145 tokens: comfortably under.
     const Q05 = "Qwen2.5-0.5B-Instruct-q4f32_1-MLC";
     return [
-      { id: Q05, label: "Qwen2.5 0.5B · 2 PLs", docs: 2, maxTok: 256, clip: true },
-      { id: Q05, label: "Qwen2.5 0.5B · 1 PL", docs: 1, maxTok: 224, clip: true },
+      { id: Q05, label: "Qwen2.5 0.5B · 1 PL", docs: 1, maxTok: 256, clip: true },
       { id: "SmolLM2-360M-Instruct-q4f32_1-MLC", label: "SmolLM2 360M · 1 PL", docs: 1, maxTok: 128, clip: true },
       { id: "SmolLM2-135M-Instruct-q0f32-MLC", label: "SmolLM2 135M · 1 PL", docs: 1, maxTok: 96, clip: true },
     ];
