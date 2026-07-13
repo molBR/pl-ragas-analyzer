@@ -58,6 +58,15 @@ LLM_PROVIDER=ollama LLM_MODEL=mistral ...        # generator
 JUDGE_PROVIDER=ollama JUDGE_MODEL=mistral ...    # judge (experimental; uses Ollama's OpenAI-compatible endpoint)
 ```
 
+**Sizing the Ollama judge on a small server** (the deployed map runs Ollama *inside*
+an 8GB container): each `/answer` interleaves the embedding model and the judge 3× —
+if both don't fit in RAM together, Ollama reload-thrashes on every evaluation and
+judging takes minutes. A 7B judge (mistral, ~4.5GB) + `bge-m3` (~1.2GB) does NOT fit
+beside the Python server; use a 3B judge and pin everything resident:
+`JUDGE_MODEL=qwen2.5:3b EMBED_MODEL_PULL=bge-m3,qwen2.5:3b OLLAMA_KEEP_ALIVE=-1`
+(~3.1GB resident, zero reloads; eval drops from minutes to ~15-30s). A 3B judge is
+fine for the live demo; STUDY.md numbers keep whatever judge the eval actually ran with.
+
 ## Architecture
 
 Two decoupled processes:
