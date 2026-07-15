@@ -26,8 +26,10 @@ A study of **RAG evaluation with Ragas**, not of RAG itself. The pipeline is del
 .venv/bin/python rag.py ask "pergunta"  # interactive retrieval + answer
 .venv/bin/python visualize_store.py     # interactive 2D map of the store -> results/store_map.html
 .venv/bin/python visualize_store.py --serve  # same map at localhost:8765 + live question box (/ask embeds via Ollama)
-#   the served map can also generate an answer and score it live with Ragas (/answer:
-#   reference-free Faithfulness + AnswerRelevancy; honors LLM_/JUDGE_ env vars below).
+#   the served map can also generate an answer via /answer; live Ragas scoring of it
+#   (reference-free Faithfulness + AnswerRelevancy; honors LLM_/JUDGE_ env vars below)
+#   only runs when RAGAS_EVAL=true — unset/false means answers come back unscored
+#   (scores/judge null), generation itself is unaffected.
 #   every question is logged to data/questions.json (gitignored); GET /history returns
 #   them newest-first with selected PLs, answer and scores ("Histórico" button in the UI).
 #   /answer takes "mode": "anthropic" | "ollama" | "browser" — browser mode means the

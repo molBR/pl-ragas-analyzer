@@ -668,7 +668,15 @@
 
   fetch("ping")
     .then((r) => { if (!r.ok) throw 0; return r.json(); })
-    .then((d) => { serverFallback = !!d.fallback; applyToptier(!!d.toptier); })
+    .then((d) => {
+      serverFallback = !!d.fallback;
+      serverRagas = !!d.ragas;
+      if (!serverRagas) {
+        EVAL_LABEL = "Gerar resposta (avaliação Ragas desativada no servidor)";
+        if (!evalBtn.disabled) evalBtn.textContent = EVAL_LABEL;
+      }
+      applyToptier(!!d.toptier);
+    })
     .catch(() => {
       askIn.disabled = true;
       askBtn.disabled = true;
@@ -731,6 +739,7 @@
   };
   let genMode = "ollama";
   let serverFallback = false;  // set from /ping: server rescues exhausted devices
+  let serverRagas = false;     // set from /ping: live Ragas judging (RAGAS_EVAL=true)
   const modeChips = [...document.querySelectorAll(".chip.mode")];
   modeChips.forEach((c) => {
     c.onclick = () => {
@@ -996,7 +1005,7 @@
   // ---- generate + Ragas evaluation ----
   const evalBtn = document.getElementById("evalbtn");
   const evalOut = document.getElementById("evalout");
-  const EVAL_LABEL = evalBtn.textContent;
+  let EVAL_LABEL = evalBtn.textContent;  // swapped by /ping when Ragas is off
 
   // phones can't open devtools, so the GPU's real capabilities and the actual
   // per-model errors are rendered on the page itself
@@ -1023,7 +1032,9 @@
     const text = askIn.value.trim() || qpanel.querySelector(".qq").textContent.replace(/[“”]/g, "");
     if (!text) return;
     evalBtn.disabled = true;
-    evalBtn.textContent = "gerando resposta e avaliando… (pode levar ~1 min)";
+    evalBtn.textContent = serverRagas
+      ? "gerando resposta e avaliando… (pode levar ~1 min)"
+      : "gerando resposta…";
     evalOut.innerHTML = "";
     let diag = "";  // outside the try: a later server error must not swallow it
     try {
@@ -1044,7 +1055,12 @@
           evalBtn.textContent = "seu aparelho não aguentou — gerando no servidor (pode demorar)…";
         }
       }
-      if (!rescued) evalBtn.textContent = "avaliando com Ragas no servidor…";
+      if (!rescued)
+        evalBtn.textContent = serverRagas
+          ? "avaliando com Ragas no servidor…"
+          : genMode === "browser"
+            ? "registrando no servidor…"
+            : "gerando no servidor…";
       const r = await fetch("answer", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1068,12 +1084,17 @@
       const usedMode = d.mode || genMode;  // server reports what actually generated
       evalOut.innerHTML =
         `<div class="answer">${esc(d.answer)}</div>` +
-        metricRow("faithfulness", d.scores.faithfulness) +
-        metricRow("answer relevancy", d.scores.answer_relevancy) +
+        (d.scores
+          ? metricRow("faithfulness", d.scores.faithfulness) +
+            metricRow("answer relevancy", d.scores.answer_relevancy)
+          : "") +
         `<div class="judge">gerador: ${esc(MODE_LABELS[usedMode] || usedMode)}` +
         `${usedMode === "browser" && browserModelUsed ? " · " + esc(browserModelUsed) : ""}` +
-        ` · juiz: <span class="mono">${esc(d.judge)}</span> · contexto k=4 acima · ` +
-        `métricas sem referência</div>` +
+        (d.scores
+          ? ` · juiz: <span class="mono">${esc(d.judge)}</span> · contexto k=4 acima · ` +
+            `métricas sem referência`
+          : ` · avaliação Ragas desativada (RAGAS_EVAL=true no servidor para ligar)`) +
+        `</div>` +
         diag;  // if the browser failed and the server rescued, show why
     } catch (e) {
       evalOut.innerHTML =
@@ -1120,7 +1141,7 @@
             ${q.expanded ? `<div class="h-exp">embedada como: “${esc(q.expanded)}”</div>` : ""}
             <div class="h-pls mono">${plsLine}</div>
             ${q.answer ? `<div class="h-a">${esc(q.answer)}</div>
-              <div class="h-s mono">faithfulness ${fmt(s.faithfulness)} · answer relevancy ${fmt(s.answer_relevancy)} · juiz ${esc(q.judge || "?")}${q.mode ? " · modo " + esc(q.mode) : ""}</div>`
+              <div class="h-s mono">${q.scores ? `faithfulness ${fmt(s.faithfulness)} · answer relevancy ${fmt(s.answer_relevancy)} · juiz ${esc(q.judge || "?")}` : "sem avaliação Ragas"}${q.mode ? " · modo " + esc(q.mode) : ""}</div>`
               : `<div class="h-s">sem resposta gerada</div>`}
           </div>`;
         }).join("");

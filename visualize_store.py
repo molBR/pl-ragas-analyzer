@@ -192,10 +192,14 @@ def serve(
     _judge = []  # lazily built, reused across requests
 
     # LLM_TOPTIER=true frees the server-side generation modes (anthropic/ollama).
-    # Default is browser-only: the visitor's GPU generates, the server only judges
-    # — zero generation cost on the server.
+    # Default is browser-only: the visitor's GPU generates — zero generation cost
+    # on the server; whether the server also judges is gated by RAGAS_EVAL below.
     toptier = os.getenv("LLM_TOPTIER", "").strip().lower() == "true"
     allowed_modes = ("anthropic", "ollama", "browser") if toptier else ("browser",)
+    # RAGAS_EVAL=true enables live Ragas judging on /answer. Unset/anything else
+    # means false: answers are still generated (browser or local Ollama), but the
+    # server never runs the judge — scores come back null.
+    ragas_eval = os.getenv("RAGAS_EVAL", "").strip().lower() == "true"
     # last-resort rescue: a device whose GPU can't run ANY of the browser models
     # (every model in the chain failed) may ask the server's local Ollama to
     # generate. Costs CPU, never API credits. Set OLLAMA_FALLBACK=false to refuse.
@@ -281,7 +285,13 @@ def serve(
                 self._send(200, html, "text/html; charset=utf-8")
             elif path == "/ping":
                 self._json(
-                    200, {"ok": True, "toptier": toptier, "fallback": ollama_fallback}
+                    200,
+                    {
+                        "ok": True,
+                        "toptier": toptier,
+                        "fallback": ollama_fallback,
+                        "ragas": ragas_eval,
+                    },
                 )
             elif path == "/test":
                 # isolated WebLLM repro harness (main thread vs worker, pinned vs
@@ -342,7 +352,6 @@ def serve(
             elif self.path == "/answer":
                 try:
                     from rag import TOP_K, generate
-                    from run_eval import JUDGE_MODEL
 
                     _, top = top_k(q_text)
                     contexts = [texts[i] for i, _ in top[:TOP_K]]
@@ -375,13 +384,20 @@ def serve(
                             return
                     else:
                         provider = "ollama" if mode == "ollama-fallback" else mode
-                        print(f"gerando ({mode}) + avaliando: {question[:60]}...")
+                        extra = " + avaliando" if ragas_eval else ""
+                        print(f"gerando ({mode}){extra}: {question[:60]}...")
                         answer = generate(question, contexts, provider=provider)
-                    scores = asyncio.run(score(question, answer, contexts))
+                    if ragas_eval:
+                        from run_eval import JUDGE_MODEL
+
+                        scores = asyncio.run(score(question, answer, contexts))
+                        judge = JUDGE_MODEL
+                    else:
+                        scores = judge = None
                     result = {
                         "answer": answer,
                         "scores": scores,
-                        "judge": JUDGE_MODEL,
+                        "judge": judge,
                         "mode": mode,
                     }
                     if payload.get("id"):  # enrich the /ask record for this question
