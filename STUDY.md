@@ -36,7 +36,7 @@ The key mental model: **retrieval metrics** (context precision/recall) tell you 
 
 A deliberately minimal RAG (the study is about *evaluation*, not about vector DBs):
 
-- **Corpus**: 100 PLs from 2026, one short document per bill (`fetch_corpus.py`)
+- **Corpus**: PLs from 2026, one short document per bill, synced incrementally from the Câmara API (`sync_corpus.py`; the eval runs below used the initial 100-bill snapshot, the sync now covers the full year)
 - **Embeddings**: local via Ollama — `bge-m3` (multilingual) — for both the index and Ragas' relevancy metric (`ollama_embeddings.py`)
 - **Retrieval**: cosine similarity over normalized embeddings, numpy, top-k=4 (`rag.py`)
 - **Generator**: Claude (`claude-opus-4-8`), system-prompted to answer in Portuguese, only from context, always citing the PL number — switchable to a local Ollama model via `LLM_PROVIDER=ollama`

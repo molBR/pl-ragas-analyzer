@@ -24,6 +24,9 @@ import numpy as np
 
 DATA = pathlib.Path(__file__).parent / "data"
 OUT = pathlib.Path(__file__).parent / "results" / "store_map.html"
+# hard cap on POST bodies (/ask, /answer): questions and browser-generated
+# answers are small; anything bigger is abuse of a public endpoint
+MAX_BODY_BYTES = 64 * 1024
 
 STOPWORDS = set(
     """a o e de da do das dos em no na nos nas para por com sobre que ao à às aos
@@ -308,7 +311,16 @@ def serve(
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
-            payload = json.loads(self.rfile.read(length)) if length else {}
+            if length > MAX_BODY_BYTES:
+                self._json(413, {"error": "corpo da requisição grande demais"})
+                return
+            try:
+                payload = json.loads(self.rfile.read(length)) if length else {}
+                if not isinstance(payload, dict):
+                    raise ValueError("payload must be a JSON object")
+            except (ValueError, UnicodeDecodeError):
+                self._json(400, {"error": "JSON inválido"})
+                return
             question = str(payload.get("question", "")).strip()
             if not question:
                 self._json(400, {"error": "pergunta vazia"})

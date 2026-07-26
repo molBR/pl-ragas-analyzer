@@ -592,7 +592,7 @@
   }
 
   // ---- tooltip + panel ----
-  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
   const tip = document.getElementById("tip");
   canvas.addEventListener("mousemove", (e) => {
     const r = canvas.getBoundingClientRect();

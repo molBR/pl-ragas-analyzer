@@ -2,7 +2,7 @@
 
 Keeps data/corpus.json and the Chroma collection identical to the API and to
 each other. Idempotent by design:
-  - docs are rendered exactly like fetch_corpus.py (same text format, same ids);
+  - docs are rendered by fetch_corpus.render_doc (one text block per bill);
   - only new or changed bills are (re-)embedded and upserted;
   - bills no longer returned by the API are removed from the collection;
   - embeddings always use the model recorded in the collection metadata.

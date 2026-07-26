@@ -158,11 +158,9 @@ def answer(question: str, k: int = TOP_K) -> dict:
 
 
 if __name__ == "__main__":
-    cmd = sys.argv[1] if len(sys.argv) > 1 else "ask"
-    if cmd == "build":
-        raise SystemExit("index building moved to the sync process: python sync_corpus.py")
-    if cmd == "ask":
-        out = answer(sys.argv[2])
-        for h in out["retrieved"]:
-            print(f"  [{h['score']:.3f}] {h['pl']}")
-        print("\n" + out["answer"])
+    if len(sys.argv) < 3 or sys.argv[1] != "ask":
+        raise SystemExit('usage: python rag.py ask "pergunta"')
+    out = answer(sys.argv[2])
+    for h in out["retrieved"]:
+        print(f"  [{h['score']:.3f}] {h['pl']}")
+    print("\n" + out["answer"])

@@ -37,12 +37,21 @@ API gratuita, sem chave: `https://dadosabertos.camara.leg.br/api/v2`.
 
 ## Arquitetura
 
+Dois processos desacoplados — **carga** (o único que escreve no banco vetorial)
+e **execução** (só leitura do que já foi sincronizado):
+
 ```
-fetch_corpus.py   API da Câmara → data/corpus.json (100 PLs, 1 doc curto cada)
-rag.py            embeddings (Ollama bge-m3) → Chroma local (top-k por cosseno) → Claude responde em PT
-run_eval.py       roda 6 métricas do Ragas sobre 16 perguntas escritas à mão
-experiments/      DiscreteMetric customizada ("a resposta cita o número do PL?")
-results/          um CSV por execução
+CARGA
+  sync_corpus.py       API da Câmara → data/corpus.json + coleção Chroma (todos os
+                       PLs do ano, ~3.400; incremental: só embeda o que mudou)
+  fetch_corpus.py      helpers da API (compartilhados com o sync)
+
+EXECUÇÃO (lê apenas a coleção Chroma)
+  rag.py               embeddings (Ollama bge-m3) → top-k por cosseno → Claude responde em PT
+  run_eval.py          6 métricas do Ragas sobre 16 perguntas escritas à mão → results/<nome>.csv
+  visualize_store.py   mapa 2D interativo do acervo; --serve adiciona pergunta ao vivo,
+                       geração no navegador (WebLLM) e avaliação Ragas opcional
+  experiments/         DiscreteMetric customizada ("a resposta cita o número do PL?")
 ```
 
 ## Como funciona — exemplo
@@ -55,7 +64,7 @@ rotula nenhum PL assim:
 
 ![exemplo do rag.py ask: scores de recuperação seguidos de resposta fundamentada em português](docs/example-ask.png)
 
-- **Gerador / juiz**: `claude-opus-4-8` (API da Anthropic)
+- **Gerador / juiz**: `claude-opus-4-8` (API da Anthropic) — ambos trocáveis por Ollama local, veja abaixo
 - **Embeddings**: `bge-m3` via Ollama local (a Anthropic não tem API de embeddings)
 - **Ragas**: 0.4.3, API nova (`ragas.metrics.collections`)
 
@@ -68,7 +77,8 @@ rotula nenhum PL assim:
    ollama pull bge-m3      # ~1.2GB; nomic-embed-text funciona como fallback
    ```
 3. **Chave da API da Anthropic** — copie `.env.example` para `.env` e preencha
-   `ANTHROPIC_API_KEY` (o arquivo está no .gitignore).
+   `ANTHROPIC_API_KEY` (o arquivo está no .gitignore). Só é necessária para
+   gerar respostas/avaliar com Claude; o modo 100% local (Ollama) dispensa chave.
 
 ## Instalação
 
@@ -84,18 +94,56 @@ python3.11 -m venv .venv
 #    ~30-40 min) e carrega na coleção Chroma, de forma incremental e
 #    idempotente (só embeda o que mudou; remove o que sumiu da API)
 .venv/bin/python sync_corpus.py
-.venv/bin/python sync_corpus.py --limit 20   # smoke test rápido
+.venv/bin/python sync_corpus.py --limit 20   # smoke test rápido (não apaga nada)
 
-# 2. USAR (processo de execução, só leitura do que já foi sincronizado)
+# 2. PERGUNTAR (só leitura do que já foi sincronizado)
 .venv/bin/python rag.py ask "Há algum PL recente sobre celulares em presídios?"
 
-# 3. rodar a avaliação (16 perguntas × 6 métricas, juiz Claude — custa ~US$1-2 por execução)
+# 3. AVALIAR (16 perguntas × 6 métricas, juiz Claude — custa ~US$1-2 por execução)
 .venv/bin/python run_eval.py --out baseline
+.venv/bin/python run_eval.py --limit 2 --out smoke   # smoke test barato
 ```
 
 Cada execução grava `results/<nome>.csv` e imprime a média de cada métrica.
 
-### Usando um LLM local (Ollama) — sem custo de API
+## Mapa interativo do acervo
+
+`visualize_store.py` projeta todos os embeddings em 2D (PCA), agrupa por
+k-means e gera um HTML autocontido com hover, busca e legenda de clusters:
+
+```sh
+.venv/bin/python visualize_store.py          # -> results/store_map.html (abra no navegador)
+.venv/bin/python visualize_store.py --serve  # mesmo mapa em http://localhost:8765, ao vivo
+```
+
+No modo `--serve` a página ganha uma caixa de pergunta:
+
+- **`/ask`** — embeda a pergunta via Ollama e mostra onde ela cai no mapa,
+  com os PLs mais próximos;
+- **`/answer`** — gera uma resposta com o contexto recuperado. Por padrão a
+  geração acontece **no navegador do visitante** (WebLLM/WebGPU — a GPU de quem
+  visita paga a conta, o servidor não gasta nada); se nenhum modelo rodar na
+  GPU do visitante, o Ollama do servidor serve de último recurso;
+- **`/history`** — botão "Histórico": toda pergunta é registrada em
+  `data/questions.json` (gitignored) com PLs selecionados, resposta e scores.
+
+Variáveis de ambiente do servidor (todas opcionais):
+
+| Variável | Default | Efeito |
+|---|---|---|
+| `RAGAS_EVAL` | *(desligado)* | `true` liga a avaliação Ragas ao vivo de cada resposta (Faithfulness + AnswerRelevancy, sem referência) |
+| `LLM_TOPTIER` | *(desligado)* | `true` libera geração no servidor (`mode: anthropic/ollama`); desligado = só navegador |
+| `OLLAMA_FALLBACK` | `true` | `false` recusa o resgate via Ollama do servidor quando a GPU do visitante falha |
+| `LLM_PROVIDER` / `LLM_MODEL` | `anthropic` / `claude-opus-4-8` | gerador (rag.py e servidor) |
+| `JUDGE_PROVIDER` / `JUDGE_MODEL` | `anthropic` / `claude-opus-4-8` | juiz do Ragas (run_eval.py e servidor) |
+| `OLLAMA_URL` | `http://localhost:11434` | endereço do Ollama |
+
+> **Atenção ao expor o servidor publicamente:** não há rate limiting. Com
+> `LLM_TOPTIER=true` ou `RAGAS_EVAL=true` + juiz Anthropic, qualquer visitante
+> consegue gastar seus créditos de API. O default (geração no navegador, sem
+> avaliação) não gasta nada no servidor.
+
+## Usando um LLM local (Ollama) — sem custo de API
 
 Tanto o **gerador** quanto o **juiz** podem rodar 100% locais via variáveis de
 ambiente (default continua sendo a Anthropic):
@@ -118,7 +166,7 @@ Isso também habilita o experimento de **comparação de juízes**: rode o mesmo
 conjunto com `JUDGE_PROVIDER=anthropic` e `JUDGE_PROVIDER=ollama` e compare os
 scores — quanto o juiz local concorda com o Claude?
 
-### Experimentos
+## Experimentos
 
 ```sh
 .venv/bin/python run_eval.py --no-retrieval --out no_retrieval  # ablação: sem contexto nenhum
@@ -133,6 +181,39 @@ O `--hybrid` existe porque a busca vetorial pura falha em consultas por número
 de projeto ("O que propõe o PL 3452/2026?") — um número não tem conteúdo
 semântico para o modelo de embeddings. A flag adiciona uma busca exata por
 menções a `PL NNNN/AAAA` antes de cair na similaridade de cosseno.
+
+## Docker
+
+Imagem all-in-one: Ollama (embeddings/LLM local) + o app num único container.
+
+```sh
+docker build -t pl-ragas .
+docker run -d --name pl-ragas -p 8765:8765 \
+  -v "$PWD/data:/app/data" -v ollama-models:/root/.ollama \
+  --env-file .env pl-ragas
+```
+
+Na primeira execução o container baixa o `bge-m3` (~1.2GB) para o volume
+`ollama-models`; depois o servidor do mapa sobe em `http://localhost:8765`.
+O volume `data/` reaproveita o banco construído no host — nada é re-embedado.
+Qualquer outro comando do projeto roda na mesma imagem (o entrypoint sempre
+sobe o Ollama antes):
+
+```sh
+docker run --rm -v "$PWD/data:/app/data" -v ollama-models:/root/.ollama \
+  pl-ragas python sync_corpus.py
+```
+
+**Juiz local num servidor pequeno (8GB):** um juiz 7B (mistral, ~4.5GB) +
+`bge-m3` (~1.2GB) não cabem juntos ao lado do servidor Python — o Ollama fica
+recarregando modelos a cada avaliação e o julgamento leva minutos. Use um juiz
+3B e deixe tudo residente:
+
+```sh
+JUDGE_MODEL=qwen2.5:3b EMBED_MODEL_PULL=bge-m3,qwen2.5:3b OLLAMA_KEEP_ALIVE=-1
+```
+
+(~3.1GB residentes, zero reloads; a avaliação cai de minutos para ~15-30s.)
 
 ## Métricas medidas
 
